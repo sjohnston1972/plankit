@@ -13,6 +13,10 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-06-01",
 
+  // Serve on the custom domain. Cloudflare creates the DNS record + TLS cert
+  // automatically on deploy (clydeford.net must be a zone on this account).
+  "routes": [{ "pattern": "plankit.clydeford.net", "custom_domain": true }],
+
   // Serve the single-page frontend from /public.
   //  - The Worker handles every request first (run_worker_first). It deals with
   //    /api/* itself and hands everything else to the ASSETS binding, which
