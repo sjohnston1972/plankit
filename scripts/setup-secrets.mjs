@@ -15,7 +15,7 @@
 import { writeFileSync, existsSync } from "node:fs";
 import { webcrypto as crypto } from "node:crypto";
 
-const PBKDF2_ITERATIONS = 210_000;
+const PBKDF2_ITERATIONS = 100_000; // Cloudflare prod Web Crypto cap; must match src/auth.ts
 const SALT_BYTES = 16;
 const HASH_BYTES = 32;
 const enc = new TextEncoder();

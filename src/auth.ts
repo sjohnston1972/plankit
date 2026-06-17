@@ -34,7 +34,8 @@ function timingSafeEqual(a: Uint8Array, b: Uint8Array): boolean {
 
 // ── password hashing (PBKDF2-HMAC-SHA256) ────────────────────────────────────
 
-const PBKDF2_ITERATIONS = 210_000;
+// Cloudflare's production Web Crypto caps PBKDF2 at 100,000 iterations.
+const PBKDF2_ITERATIONS = 100_000;
 const SALT_BYTES = 16;
 const HASH_BYTES = 32;
 
