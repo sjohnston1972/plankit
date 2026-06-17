@@ -1,0 +1,56 @@
+{
+  // ─────────────────────────────────────────────────────────────────────────
+  // plankit — Cloudflare Worker config.
+  //
+  // This file is the "wiring diagram" for the app. It tells Cloudflare what to
+  // run (the Worker), what to serve (the frontend in /public), and which
+  // resources to plug in (the D1 database and the R2 bucket). The code never
+  // hard-codes database/bucket names — it reads them through the "bindings"
+  // declared below (DB, BUCKET, ASSETS).
+  // ─────────────────────────────────────────────────────────────────────────
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "plankit",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-06-01",
+
+  // Serve the single-page frontend from /public.
+  //  - The Worker handles every request first (run_worker_first). It deals with
+  //    /api/* itself and hands everything else to the ASSETS binding, which
+  //    serves the static files.
+  //  - not_found_handling: any unknown path returns index.html so the SPA can
+  //    handle its own routing in the browser.
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": true
+  },
+
+  // D1 = the SQL database. Holds folders + the lightweight index of every item.
+  // database_id is filled in by `wrangler d1 create plankit` (see README).
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "plankit",
+      "database_id": "REPLACE_WITH_DATABASE_ID"
+    }
+  ],
+
+  // R2 = object storage. Holds the actual file blobs and their thumbnails.
+  "r2_buckets": [
+    {
+      "binding": "BUCKET",
+      "bucket_name": "plankit-files"
+    }
+  ],
+
+  // Tunable app settings (non-secret). Secrets (AUTH_PASSWORD_HASH,
+  // SESSION_SECRET) live in .dev.vars locally and `wrangler secret put` in prod.
+  "vars": {
+    "MAX_UPLOAD_BYTES": "26214400"
+  },
+
+  "observability": {
+    "enabled": true
+  }
+}

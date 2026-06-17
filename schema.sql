@@ -1,0 +1,28 @@
+-- plankit database schema (D1 / SQLite)
+--
+-- Two tables only. `folders` is just names. `items` is the index: one row per
+-- thing you've dumped in. For files, the actual bytes live in R2 — this row
+-- only records *where* (file_key / thumb_key) and the metadata to display it.
+
+CREATE TABLE IF NOT EXISTS folders (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  name        TEXT NOT NULL UNIQUE,
+  created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS items (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  folder_id     INTEGER NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
+  type          TEXT NOT NULL CHECK (type IN ('text', 'file')),
+  text_content  TEXT,            -- set when type = 'text'
+  file_key      TEXT,            -- R2 key of the blob, when type = 'file'
+  thumb_key     TEXT,            -- R2 key of the thumbnail, if one exists
+  filename      TEXT,            -- original filename, when type = 'file'
+  mime_type     TEXT,
+  size_bytes    INTEGER,
+  created_at    TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- Most reads are "give me everything in this folder, newest first".
+CREATE INDEX IF NOT EXISTS idx_items_folder
+  ON items (folder_id, created_at DESC);

@@ -1,0 +1,19 @@
+# Secrets — NEVER commit these
+.env
+.dev.vars
+.dev.vars.*
+*.local
+
+# Dependencies / build
+node_modules/
+dist/
+
+# Wrangler local state (local D1/R2 emulation, logs)
+.wrangler/
+wrangler.toml.bak
+
+# OS / editor cruft
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
