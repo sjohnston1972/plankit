@@ -9,6 +9,7 @@
 
 import { Hono } from "hono";
 import { getCookie } from "hono/cookie";
+import { zipResponse } from "./zip";
 import {
   verifyPassword,
   createSessionToken,
@@ -257,6 +258,42 @@ app.get("/api/folders/:id/items", async (c) => {
     .bind(id)
     .all();
   return c.json({ folder, items: results });
+});
+
+// Download every file in a folder as a single .zip (streamed from R2).
+app.get("/api/folders/:id/download", async (c) => {
+  const id = Number(c.req.param("id"));
+  if (!Number.isInteger(id)) return c.json({ error: "Bad id" }, 400);
+
+  const folder = await c.env.DB.prepare("SELECT name FROM folders WHERE id = ?")
+    .bind(id)
+    .first<{ name: string }>();
+  if (!folder) return c.json({ error: "Folder not found" }, 404);
+
+  const { results } = await c.env.DB.prepare(
+    "SELECT file_key, filename FROM items WHERE folder_id = ? AND type = 'file' AND deleted_at IS NULL ORDER BY created_at, id"
+  )
+    .bind(id)
+    .all<{ file_key: string; filename: string }>();
+  if (!results.length) return c.json({ error: "No files in this folder" }, 404);
+
+  // Make filenames unique inside the zip (append " (2)", " (3)", …).
+  const used = new Set<string>();
+  const entries = results.map((r) => {
+    let name = r.filename || "file";
+    if (used.has(name)) {
+      const dot = name.lastIndexOf(".");
+      const base = dot > 0 ? name.slice(0, dot) : name;
+      const ext = dot > 0 ? name.slice(dot) : "";
+      let i = 2;
+      while (used.has(`${base} (${i})${ext}`)) i++;
+      name = `${base} (${i})${ext}`;
+    }
+    used.add(name);
+    return { name, key: r.file_key };
+  });
+
+  return zipResponse(c.env.BUCKET, entries, folder.name);
 });
 
 // Add a text note. Auto-creates the folder if needed.

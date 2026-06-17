@@ -382,9 +382,18 @@ async function loadFolder(id) {
     return;
   }
 
-  body.append(
-    el("div", { className: "section-title" }, el("h2", { textContent: `${data.items.length} item${data.items.length === 1 ? "" : "s"}` }))
+  const title = el(
+    "div",
+    { className: "section-title" },
+    el("h2", { textContent: `${data.items.length} item${data.items.length === 1 ? "" : "s"}` })
   );
+  const fileCount = data.items.filter((i) => i.type === "file").length;
+  if (fileCount > 0) {
+    const dl = el("button", { className: "btn btn--ghost", textContent: `Download files (${fileCount})` });
+    dl.addEventListener("click", () => downloadFolder(id));
+    title.append(dl);
+  }
+  body.append(title);
 
   if (!data.items.length) {
     body.append(el("div", { className: "empty", textContent: "Empty folder. Add text above or drop files here." }));
@@ -394,6 +403,14 @@ async function loadFolder(id) {
   const grid = el("div", { className: "grid-items" });
   for (const item of data.items) grid.append(renderItem(item));
   body.append(grid);
+}
+
+// Download all files in a folder as a zip (server streams it from R2).
+function downloadFolder(id) {
+  const a = el("a", { href: `/api/folders/${id}/download` });
+  document.body.append(a);
+  a.click();
+  a.remove();
 }
 
 function renderItem(item) {
