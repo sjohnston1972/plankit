@@ -553,6 +553,25 @@ input, textarea { font: inherit; color: var(--text); }
 .toast.err { border-color: var(--danger); color: #ffd2d3; }
 @keyframes rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; } }
 
+/* ── App footer (tagline) ──────────────────────────────────────────────── */
+.app-footer {
+  position: relative;
+  z-index: 1;
+  max-width: var(--maxw);
+  margin: 24px auto 48px;
+  padding: 18px 20px 0;
+  border-top: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.55;
+}
+.app-footer .dot { width: 9px; height: 9px; flex: none; box-shadow: none; }
+.app-footer strong { color: var(--text); font-weight: 700; }
+.app-footer em { color: var(--accent); font-style: italic; }
+
 /* ── Folder rename (inline) ────────────────────────────────────────────── */
 .folder-card .rename-input {
   width: 100%;
