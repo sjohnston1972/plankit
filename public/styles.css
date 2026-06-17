@@ -268,6 +268,16 @@ input, textarea { font: inherit; color: var(--text); }
   overflow: auto;
   flex: 1;
 }
+
+/* Text notes span the full modal width and read like a document block. */
+.card--text { grid-column: 1 / -1; }
+.card--text .text-body {
+  max-height: 55vh;
+  font-family: ui-monospace, "SF Mono", "Cascadia Code", Menlo, Consolas, monospace;
+  font-size: 13px;
+  line-height: 1.55;
+  padding: 16px 18px;
+}
 .card .meta {
   display: flex;
   align-items: center;

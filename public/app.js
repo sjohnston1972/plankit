@@ -207,6 +207,7 @@ function renderItem(item) {
   const tools = el("div", { className: "card-tools" });
 
   if (item.type === "text") {
+    card.className = "card card--text"; // full-width, readable text block
     card.append(el("div", { className: "text-body", textContent: item.text_content }));
     card.append(el("div", { className: "meta" }, el("span", { className: "name", textContent: when(item.created_at) })));
 
