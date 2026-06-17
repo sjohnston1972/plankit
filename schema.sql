@@ -21,7 +21,8 @@ CREATE TABLE IF NOT EXISTS items (
   filename      TEXT,            -- original filename, when type = 'file'
   mime_type     TEXT,
   size_bytes    INTEGER,
-  created_at    TEXT NOT NULL DEFAULT (datetime('now'))
+  created_at    TEXT NOT NULL DEFAULT (datetime('now')),
+  deleted_at    TEXT             -- set when moved to trash; NULL = live
 );
 
 -- Most reads are "give me everything in this folder, newest first".

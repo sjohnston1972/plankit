@@ -1,6 +1,26 @@
 /* plankit — dark, minimal, one confident accent. */
 
+/* Light theme is the default; dark is opt-in via <html data-theme="dark">. */
 :root {
+  --bg: #f4f5fb;
+  --surface: #ffffff;
+  --surface-2: #eef0f8;
+  --border: #e3e5ef;
+  --text: #1b1c24;
+  --muted: #6a6d7d;
+  --accent: #6b5cf0;
+  --accent-soft: rgba(107, 92, 240, 0.13);
+  --danger: #e5484d;
+  --radius: 14px;
+  --shadow: 0 14px 38px rgba(35, 35, 70, 0.10);
+  --topbar-bg: rgba(255, 255, 255, 0.72);
+  --glow:
+    radial-gradient(900px 520px at 84% -14%, rgba(107, 92, 240, 0.18), transparent 60%),
+    radial-gradient(680px 460px at -5% 2%, rgba(255, 120, 170, 0.12), transparent 55%);
+  --maxw: 1100px;
+}
+
+:root[data-theme="dark"] {
   --bg: #0c0c0f;
   --surface: #15151a;
   --surface-2: #1c1c23;
@@ -10,9 +30,11 @@
   --accent: #7c6cff;
   --accent-soft: rgba(124, 108, 255, 0.16);
   --danger: #ff5d62;
-  --radius: 14px;
-  --shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
-  --maxw: 1100px;
+  --shadow: 0 12px 34px rgba(0, 0, 0, 0.5);
+  --topbar-bg: rgba(12, 12, 15, 0.78);
+  --glow:
+    radial-gradient(900px 520px at 84% -14%, rgba(124, 108, 255, 0.20), transparent 60%),
+    radial-gradient(680px 460px at -5% 2%, rgba(255, 90, 140, 0.09), transparent 55%);
 }
 
 * { box-sizing: border-box; }
@@ -36,7 +58,7 @@ body::before {
   content: "";
   position: fixed;
   inset: 0;
-  background: radial-gradient(900px 500px at 80% -10%, var(--accent-soft), transparent 60%);
+  background: var(--glow);
   pointer-events: none;
   z-index: 0;
 }
@@ -55,8 +77,16 @@ input, textarea { font: inherit; color: var(--text); }
 }
 .btn:hover { background: #24242d; }
 .btn:active { transform: translateY(1px); }
-.btn--accent { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
-.btn--accent:hover { background: #6a59f5; }
+.btn--accent {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+  font-weight: 600;
+  box-shadow: 0 6px 18px var(--accent-soft);
+}
+.btn--accent:hover { filter: brightness(1.07); }
+.btn--danger { background: var(--danger); border-color: var(--danger); color: #fff; font-weight: 600; }
+.btn--danger:hover { filter: brightness(1.08); }
 .btn--ghost { background: transparent; }
 
 /* ── Brand ─────────────────────────────────────────────────────────────── */
@@ -122,7 +152,7 @@ input, textarea { font: inherit; color: var(--text); }
   align-items: center;
   gap: 14px;
   padding: 14px max(20px, env(safe-area-inset-left)) 14px 20px;
-  background: rgba(12, 12, 15, 0.78);
+  background: var(--topbar-bg);
   backdrop-filter: blur(12px);
   border-bottom: 1px solid var(--border);
 }
@@ -220,7 +250,12 @@ input, textarea { font: inherit; color: var(--text); }
   flex-direction: column;
   justify-content: space-between;
 }
-.folder-card:hover { transform: translateY(-2px); border-color: var(--accent); background: var(--surface-2); }
+.folder-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--accent);
+  background: var(--surface-2);
+  box-shadow: 0 10px 26px var(--accent-soft);
+}
 .folder-card .ficon { font-size: 22px; }
 .folder-card .fname { font-weight: 600; margin-top: 10px; word-break: break-word; }
 .folder-card .fmeta { color: var(--muted); font-size: 13px; margin-top: 2px; }
@@ -241,7 +276,7 @@ input, textarea { font: inherit; color: var(--text); }
   display: flex;
   flex-direction: column;
 }
-.card:hover { transform: translateY(-2px); border-color: #34343f; }
+.card:hover { transform: translateY(-2px); border-color: var(--accent); box-shadow: 0 8px 22px var(--accent-soft); }
 
 .card .thumb {
   aspect-ratio: 1 / 1;
@@ -372,7 +407,7 @@ input, textarea { font: inherit; color: var(--text); }
   place-items: center;
   border-radius: 8px;
   border: 1px solid var(--border);
-  background: rgba(12, 12, 15, 0.7);
+  background: var(--surface);
   backdrop-filter: blur(6px);
   color: var(--text);
   font-size: 15px;
@@ -496,6 +531,72 @@ input, textarea { font: inherit; color: var(--text); }
 }
 .toast.err { border-color: var(--danger); color: #ffd2d3; }
 @keyframes rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; } }
+
+/* ── Folder rename (inline) ────────────────────────────────────────────── */
+.folder-card .rename-input {
+  width: 100%;
+  background: var(--bg);
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  padding: 6px 8px;
+  font: inherit;
+  font-weight: 600;
+  color: var(--text);
+  outline: none;
+}
+
+/* ── Confirm dialog ────────────────────────────────────────────────────── */
+.confirm {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  background: rgba(8, 8, 14, 0.55);
+  backdrop-filter: blur(6px);
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  animation: rise 0.15s ease;
+}
+.confirm-card {
+  width: min(420px, 100%);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 24px;
+  box-shadow: var(--shadow);
+}
+.confirm-card h3 { margin: 0 0 8px; font-size: 18px; letter-spacing: -0.01em; }
+.confirm-card p { margin: 0 0 20px; }
+.confirm-actions { display: flex; gap: 10px; justify-content: flex-end; }
+
+/* ── Trash view ────────────────────────────────────────────────────────── */
+.modal--trash .modal-composer { display: none; }
+.trash-list { display: flex; flex-direction: column; gap: 10px; }
+.trash-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 14px;
+}
+.trash-info { min-width: 0; }
+.trash-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.trash-meta { font-size: 12.5px; text-transform: capitalize; margin-top: 2px; }
+.trash-actions { display: flex; gap: 8px; align-items: center; flex: none; }
+
+/* Toast action (Undo) */
+.toast { display: flex; align-items: center; gap: 12px; }
+.toast-action {
+  background: none;
+  border: none;
+  color: var(--accent);
+  font-weight: 700;
+  padding: 0;
+}
+:root[data-theme="dark"] .toast-action { color: #b3a8ff; }
 
 /* ── Mobile ────────────────────────────────────────────────────────────── */
 @media (max-width: 560px) {

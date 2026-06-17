@@ -3,8 +3,12 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="theme-color" content="#0c0c0f" />
+    <meta name="theme-color" content="#f4f5fb" />
     <title>plankit</title>
+    <script>
+      // Apply saved theme before first paint to avoid a flash. Default = light.
+      try { if (localStorage.getItem("plankit-theme") === "dark") document.documentElement.setAttribute("data-theme", "dark"); } catch (e) {}
+    </script>
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='22' fill='%230c0c0f'/><circle cx='50' cy='50' r='20' fill='%237c6cff'/></svg>" />
     <link rel="stylesheet" href="/styles.css" />
   </head>
@@ -24,6 +28,8 @@
       <header class="topbar">
         <button id="brand-home" class="brand" title="Home"><span class="dot"></span>plankit</button>
         <nav id="crumbs" class="crumbs"></nav>
+        <button id="theme-btn" class="btn btn--ghost" title="Toggle light / dark" aria-label="Toggle theme">🌙</button>
+        <button id="trash-btn" class="btn btn--ghost">Trash</button>
         <button id="logout" class="btn btn--ghost">Log out</button>
       </header>
 
@@ -78,6 +84,18 @@
 
     <!-- Image lightbox -->
     <div id="lightbox" class="lightbox hidden"><img id="lightbox-img" alt="" /></div>
+
+    <!-- Styled confirmation dialog -->
+    <div id="confirm" class="confirm hidden">
+      <div class="confirm-card">
+        <h3 id="confirm-title"></h3>
+        <p id="confirm-msg" class="muted"></p>
+        <div class="confirm-actions">
+          <button id="confirm-cancel" class="btn btn--ghost">Cancel</button>
+          <button id="confirm-ok" class="btn btn--danger">Delete</button>
+        </div>
+      </div>
+    </div>
 
     <!-- Toasts -->
     <div id="toasts" class="toasts"></div>

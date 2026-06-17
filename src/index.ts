@@ -123,7 +123,7 @@ app.get("/api/folders", async (c) => {
             COUNT(i.id) AS item_count,
             MAX(i.created_at) AS last_item_at
      FROM folders f
-     LEFT JOIN items i ON i.folder_id = f.id
+     LEFT JOIN items i ON i.folder_id = f.id AND i.deleted_at IS NULL
      GROUP BY f.id
      ORDER BY COALESCE(MAX(i.created_at), f.created_at) DESC`
   ).all();
@@ -135,6 +135,23 @@ app.post("/api/folders", async (c) => {
   if (!name || !name.trim()) return c.json({ error: "Folder name required" }, 400);
   const folder = await getOrCreateFolder(c.env.DB, name);
   return c.json({ folder });
+});
+
+// Rename a folder. (Existing files keep their R2 keys, so nothing moves.)
+app.post("/api/folders/:id", async (c) => {
+  const id = Number(c.req.param("id"));
+  if (!Number.isInteger(id)) return c.json({ error: "Bad id" }, 400);
+  const { name } = await c.req.json<{ name?: string }>().catch(() => ({ name: undefined }));
+  const clean = (name || "").trim();
+  if (!clean) return c.json({ error: "Folder name required" }, 400);
+
+  const dupe = await c.env.DB.prepare("SELECT id FROM folders WHERE name = ? AND id <> ?")
+    .bind(clean, id)
+    .first();
+  if (dupe) return c.json({ error: "A folder with that name already exists" }, 409);
+
+  await c.env.DB.prepare("UPDATE folders SET name = ? WHERE id = ?").bind(clean, id).run();
+  return c.json({ ok: true, name: clean });
 });
 
 app.delete("/api/folders/:id", async (c) => {
@@ -169,7 +186,7 @@ app.get("/api/folders/:id/items", async (c) => {
 
   const { results } = await c.env.DB.prepare(
     `SELECT id, type, title, text_content, filename, mime_type, size_bytes, thumb_key, created_at
-     FROM items WHERE folder_id = ? ORDER BY created_at DESC, id DESC`
+     FROM items WHERE folder_id = ? AND deleted_at IS NULL ORDER BY created_at DESC, id DESC`
   )
     .bind(id)
     .all();
@@ -266,6 +283,8 @@ app.post("/api/items/:id", async (c) => {
   return c.json({ ok: true });
 });
 
+// Delete an item. Default = soft delete (move to trash). ?purge=1 = permanent
+// (removes the row and its R2 blobs).
 app.delete("/api/items/:id", async (c) => {
   const id = Number(c.req.param("id"));
   if (!Number.isInteger(id)) return c.json({ error: "Bad id" }, 400);
@@ -275,10 +294,47 @@ app.delete("/api/items/:id", async (c) => {
     .first<{ file_key: string | null; thumb_key: string | null }>();
   if (!row) return c.json({ error: "Not found" }, 404);
 
-  await deleteBlob(c.env.BUCKET, row.file_key);
-  await deleteBlob(c.env.BUCKET, row.thumb_key);
-  await c.env.DB.prepare("DELETE FROM items WHERE id = ?").bind(id).run();
+  if (c.req.query("purge") !== undefined) {
+    await deleteBlob(c.env.BUCKET, row.file_key);
+    await deleteBlob(c.env.BUCKET, row.thumb_key);
+    await c.env.DB.prepare("DELETE FROM items WHERE id = ?").bind(id).run();
+  } else {
+    await c.env.DB.prepare("UPDATE items SET deleted_at = datetime('now') WHERE id = ?").bind(id).run();
+  }
   return c.json({ ok: true });
+});
+
+// Restore a trashed item.
+app.post("/api/items/:id/restore", async (c) => {
+  const id = Number(c.req.param("id"));
+  if (!Number.isInteger(id)) return c.json({ error: "Bad id" }, 400);
+  await c.env.DB.prepare("UPDATE items SET deleted_at = NULL WHERE id = ?").bind(id).run();
+  return c.json({ ok: true });
+});
+
+// List everything currently in the trash (across all folders).
+app.get("/api/trash", async (c) => {
+  const { results } = await c.env.DB.prepare(
+    `SELECT i.id, i.type, i.title, i.text_content, i.filename, i.mime_type,
+            i.size_bytes, i.thumb_key, i.deleted_at, f.name AS folder_name
+     FROM items i JOIN folders f ON f.id = i.folder_id
+     WHERE i.deleted_at IS NOT NULL
+     ORDER BY i.deleted_at DESC`
+  ).all();
+  return c.json({ items: results });
+});
+
+// Empty the trash: permanently delete every trashed item and its R2 blobs.
+app.delete("/api/trash", async (c) => {
+  const { results } = await c.env.DB.prepare(
+    "SELECT id, file_key, thumb_key FROM items WHERE deleted_at IS NOT NULL"
+  ).all<{ id: number; file_key: string | null; thumb_key: string | null }>();
+  for (const row of results) {
+    await deleteBlob(c.env.BUCKET, row.file_key);
+    await deleteBlob(c.env.BUCKET, row.thumb_key);
+  }
+  await c.env.DB.prepare("DELETE FROM items WHERE deleted_at IS NOT NULL").run();
+  return c.json({ ok: true, purged: results.length });
 });
 
 // ── serving blobs out of R2 ─────────────────────────────────────────────────

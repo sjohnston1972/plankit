@@ -19,7 +19,8 @@ const FILE_ICONS = {
 };
 
 // When a folder modal is open, openFolderId/Name are set; otherwise null (home).
-let state = { openFolderId: null, openFolderName: null };
+// `trash` is true when the modal is showing the trash view.
+let state = { openFolderId: null, openFolderName: null, trash: false };
 
 // ── API helpers ──────────────────────────────────────────────────────────────
 
@@ -36,14 +37,74 @@ async function api(path, opts = {}) {
 
 // ── Toasts ─────────────────────────────────────────────────────────────────
 
-function toast(msg, isError = false) {
-  const t = el("div", { className: "toast" + (isError ? " err" : ""), textContent: msg });
+// toast(msg)                      → info
+// toast(msg, true)                → error (back-compat)
+// toast(msg, { actionLabel, onAction, error }) → with an action button (e.g. Undo)
+function toast(msg, opts) {
+  const o = opts === true ? { error: true } : opts || {};
+  const t = el("div", { className: "toast" + (o.error ? " err" : "") }, el("span", { textContent: msg }));
+  if (o.actionLabel) {
+    const b = el("button", { className: "toast-action", textContent: o.actionLabel });
+    b.addEventListener("click", () => { t.remove(); o.onAction && o.onAction(); });
+    t.append(b);
+  }
   $("#toasts").append(t);
   setTimeout(() => {
     t.style.opacity = "0";
     setTimeout(() => t.remove(), 250);
-  }, isError ? 4000 : 2200);
+  }, o.error ? 4000 : o.actionLabel ? 5500 : 2200);
 }
+
+// A styled replacement for window.confirm(). Returns a Promise<boolean>.
+function confirmDialog({ title, message = "", confirmLabel = "Delete", danger = true }) {
+  return new Promise((resolve) => {
+    const box = $("#confirm");
+    const ok = $("#confirm-ok");
+    const cancel = $("#confirm-cancel");
+    $("#confirm-title").textContent = title;
+    $("#confirm-msg").textContent = message;
+    ok.textContent = confirmLabel;
+    ok.className = "btn " + (danger ? "btn--danger" : "btn--accent");
+    box.classList.remove("hidden");
+    ok.focus();
+
+    const cleanup = (val) => {
+      box.classList.add("hidden");
+      ok.removeEventListener("click", onOk);
+      cancel.removeEventListener("click", onCancel);
+      box.removeEventListener("click", onBackdrop);
+      document.removeEventListener("keydown", onKey, true);
+      resolve(val);
+    };
+    const onOk = () => cleanup(true);
+    const onCancel = () => cleanup(false);
+    const onBackdrop = (e) => { if (e.target.id === "confirm") cleanup(false); };
+    const onKey = (e) => {
+      if (e.key === "Escape") { e.stopPropagation(); cleanup(false); }
+      if (e.key === "Enter") { e.preventDefault(); cleanup(true); }
+    };
+    ok.addEventListener("click", onOk);
+    cancel.addEventListener("click", onCancel);
+    box.addEventListener("click", onBackdrop);
+    document.addEventListener("keydown", onKey, true); // capture so modal Esc doesn't also fire
+  });
+}
+
+// ── Theme (light default, dark opt-in, remembered) ───────────────────────────
+
+function applyTheme(theme) {
+  const dark = theme === "dark";
+  if (dark) document.documentElement.setAttribute("data-theme", "dark");
+  else document.documentElement.removeAttribute("data-theme");
+  try { localStorage.setItem("plankit-theme", theme); } catch {}
+  $("#theme-btn").textContent = dark ? "☀️" : "🌙";
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute("content", dark ? "#0c0c0f" : "#f4f5fb");
+}
+$("#theme-btn").addEventListener("click", () =>
+  applyTheme(document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark")
+);
+applyTheme(document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light");
 
 // ── Auth ─────────────────────────────────────────────────────────────────────
 
@@ -89,13 +150,21 @@ $("#folder-modal").addEventListener("click", (e) => {
   if (e.target.id === "folder-modal") closeFolder(); // click the backdrop, not the card
 });
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && !$("#folder-modal").classList.contains("hidden")) closeFolder();
+  if (
+    e.key === "Escape" &&
+    !$("#folder-modal").classList.contains("hidden") &&
+    $("#confirm").classList.contains("hidden")
+  )
+    closeFolder();
 });
+$("#trash-btn").addEventListener("click", openTrash);
 
 // Open a folder in the large modal.
 async function openFolder(id, name) {
   state.openFolderId = id;
   state.openFolderName = name;
+  state.trash = false;
+  $("#folder-modal").classList.remove("modal--trash");
   $("#modal-title").textContent = name;
   $("#modal-text").value = "";
   $("#modal-body").innerHTML = "";
@@ -103,10 +172,24 @@ async function openFolder(id, name) {
   await loadFolder(id);
 }
 
-function closeFolder() {
-  $("#folder-modal").classList.add("hidden");
+// Open the trash in the same modal (composer hidden via .modal--trash).
+async function openTrash() {
   state.openFolderId = null;
   state.openFolderName = null;
+  state.trash = true;
+  $("#folder-modal").classList.add("modal--trash");
+  $("#modal-title").textContent = "Trash";
+  $("#modal-body").innerHTML = "";
+  $("#folder-modal").classList.remove("hidden");
+  await loadTrash();
+}
+
+function closeFolder() {
+  $("#folder-modal").classList.add("hidden");
+  $("#folder-modal").classList.remove("modal--trash");
+  state.openFolderId = null;
+  state.openFolderName = null;
+  state.trash = false;
   loadHome(); // refresh folder grid (counts may have changed)
 }
 
@@ -150,10 +233,22 @@ async function loadHome() {
       })
     );
     const tools = el("div", { className: "folder-tools" });
+
+    const ren = el("button", { className: "icon-btn copy", title: "Rename folder", textContent: "✎" });
+    ren.addEventListener("click", (e) => {
+      e.stopPropagation();
+      renameFolder(card, f);
+    });
+
     const del = el("button", { className: "icon-btn", title: "Delete folder", textContent: "🗑" });
     del.addEventListener("click", async (e) => {
       e.stopPropagation();
-      if (!confirm(`Delete folder "${f.name}" and everything in it?`)) return;
+      const ok = await confirmDialog({
+        title: `Delete “${f.name}”?`,
+        message: "This permanently deletes the folder and everything in it. This can't be undone.",
+        confirmLabel: "Delete folder",
+      });
+      if (!ok) return;
       try {
         await api(`/api/folders/${f.id}`, { method: "DELETE" });
         toast("Folder deleted");
@@ -162,7 +257,8 @@ async function loadHome() {
         toast(err.message, true);
       }
     });
-    tools.append(del);
+
+    tools.append(ren, del);
     card.append(tools);
     card.addEventListener("click", () => openFolder(f.id, f.name));
     grid.append(card);
@@ -174,6 +270,44 @@ function refreshFolderDatalist(folders) {
   const list = $("#folder-list");
   list.innerHTML = "";
   for (const f of folders) list.append(el("option", { value: f.name }));
+}
+
+// Inline-rename a folder by swapping its name label for an input.
+function renameFolder(card, f) {
+  const nameEl = card.querySelector(".fname");
+  if (!nameEl || card.querySelector(".rename-input")) return;
+
+  const input = el("input", { className: "rename-input", value: f.name });
+  nameEl.replaceWith(input);
+  input.focus();
+  input.select();
+
+  let done = false;
+  const commit = async () => {
+    if (done) return;
+    done = true;
+    const newName = input.value.trim();
+    if (!newName || newName === f.name) return loadHome();
+    try {
+      await api(`/api/folders/${f.id}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: newName }),
+      });
+      toast("Folder renamed");
+    } catch (err) {
+      toast(err.message, true);
+    }
+    loadHome();
+  };
+
+  input.addEventListener("click", (e) => e.stopPropagation()); // don't open the folder
+  input.addEventListener("blur", commit);
+  input.addEventListener("keydown", (e) => {
+    e.stopPropagation();
+    if (e.key === "Enter") commit();
+    if (e.key === "Escape") { done = true; loadHome(); }
+  });
 }
 
 // ── Folder view (items) ──────────────────────────────────────────────────────
@@ -257,11 +391,20 @@ function renderItem(item) {
   const del = el("button", { className: "icon-btn", title: "Delete", textContent: "🗑" });
   del.addEventListener("click", async (e) => {
     e.stopPropagation();
-    if (!confirm("Delete this item?")) return;
     try {
-      await api(`/api/items/${item.id}`, { method: "DELETE" });
+      await api(`/api/items/${item.id}`, { method: "DELETE" }); // soft delete → trash
       card.remove();
-      toast("Deleted");
+      toast("Moved to trash", {
+        actionLabel: "Undo",
+        onAction: async () => {
+          try {
+            await api(`/api/items/${item.id}/restore`, { method: "POST" });
+            await refreshCurrentView();
+          } catch (err) {
+            toast(err.message, true);
+          }
+        },
+      });
     } catch (err) {
       toast(err.message, true);
     }
@@ -422,11 +565,97 @@ async function makeThumbnail(file) {
 }
 
 async function refreshCurrentView() {
-  if (state.openFolderId) {
-    await loadFolder(state.openFolderId);
-  } else {
-    await loadHome();
+  if (state.trash) await loadTrash();
+  else if (state.openFolderId) await loadFolder(state.openFolderId);
+  else await loadHome();
+}
+
+// ── Trash view ───────────────────────────────────────────────────────────────
+
+async function loadTrash() {
+  const body = $("#modal-body");
+  body.innerHTML = "";
+  let data;
+  try {
+    data = await api("/api/trash");
+  } catch {
+    return;
   }
+
+  const head = el(
+    "div",
+    { className: "section-title" },
+    el("h2", { textContent: `${data.items.length} item${data.items.length === 1 ? "" : "s"} in trash` })
+  );
+  if (data.items.length) {
+    const empty = el("button", { className: "btn btn--danger", textContent: "Empty trash" });
+    empty.addEventListener("click", async () => {
+      const ok = await confirmDialog({
+        title: "Empty trash?",
+        message: `Permanently delete all ${data.items.length} item${data.items.length === 1 ? "" : "s"}. This can't be undone.`,
+        confirmLabel: "Empty trash",
+      });
+      if (!ok) return;
+      try {
+        await api("/api/trash", { method: "DELETE" });
+        toast("Trash emptied");
+        await loadTrash();
+      } catch (err) {
+        toast(err.message, true);
+      }
+    });
+    head.append(empty);
+  }
+  body.append(head);
+
+  if (!data.items.length) {
+    body.append(el("div", { className: "empty", textContent: "Trash is empty." }));
+    return;
+  }
+
+  const list = el("div", { className: "trash-list" });
+  for (const item of data.items) list.append(renderTrashItem(item));
+  body.append(list);
+}
+
+function renderTrashItem(item) {
+  const label = item.type === "text" ? textTitle(item) : item.filename;
+  const info = el(
+    "div",
+    { className: "trash-info" },
+    el("div", { className: "trash-name", textContent: label }),
+    el("div", { className: "trash-meta muted", textContent: `${item.type} · ${item.folder_name}` })
+  );
+
+  const restore = el("button", { className: "btn btn--ghost", textContent: "Restore" });
+  restore.addEventListener("click", async () => {
+    try {
+      await api(`/api/items/${item.id}/restore`, { method: "POST" });
+      toast("Restored");
+      await loadTrash();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
+
+  const forever = el("button", { className: "icon-btn", title: "Delete forever", textContent: "🗑" });
+  forever.addEventListener("click", async () => {
+    const ok = await confirmDialog({
+      title: "Delete forever?",
+      message: "This permanently removes the item. This can't be undone.",
+      confirmLabel: "Delete forever",
+    });
+    if (!ok) return;
+    try {
+      await api(`/api/items/${item.id}?purge`, { method: "DELETE" });
+      toast("Deleted");
+      await loadTrash();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
+
+  return el("div", { className: "trash-row" }, info, el("div", { className: "trash-actions" }, restore, forever));
 }
 
 // ── Drag & drop (anywhere on the page) ───────────────────────────────────────
