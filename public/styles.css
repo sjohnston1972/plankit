@@ -290,8 +290,12 @@ input, textarea { font: inherit; color: var(--text); }
   cursor: pointer;
   border-bottom: 1px solid var(--border);
   user-select: none;
+  background: linear-gradient(90deg, var(--accent-soft), rgba(124, 108, 255, 0.04) 55%, transparent 85%);
+  transition: background 0.15s ease;
 }
-.text-head:hover { background: var(--surface-2); }
+.text-head:hover {
+  background: linear-gradient(90deg, rgba(124, 108, 255, 0.30), rgba(124, 108, 255, 0.08) 55%, transparent 90%);
+}
 .caret {
   color: var(--muted);
   font-size: 12px;
