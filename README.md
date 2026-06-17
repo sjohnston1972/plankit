@@ -1,92 +1,132 @@
-# plankit
+# plank-it
 
-A personal **drop box for anything** — dump text, images and files into folders
-and pull them back from any computer in the world. Single user (just you), hosted
-entirely on Cloudflare.
+A personal **drop box for anything** — stow text, images and files into folders and
+pull them back from any computer (or phone) in the world. Single user (just you),
+hosted entirely on Cloudflare.
+
+> **plank** — Scots, verb: *to hide or stow something away in a safe, secret place.*
+> “I've planked the keys in the drawer.”
 
 - **Live:** https://plankit.clydeford.net
 - **Repo:** https://github.com/sjohnston1972/plankit
 
+> The app is branded **plank-it** in the interface; the project, Worker, repo and
+> storage keys all use `plankit` internally.
+
 ---
 
-## How it's built (the short version)
+## What it does
 
-Everything runs in **one Cloudflare Worker**. A Worker is a small program that runs
-on Cloudflare's edge — there's no server to manage, no machine to keep alive. The
-same Worker both serves the website *and* answers the API calls behind it.
+- **Folders** — created on the fly: drop content into a folder name that doesn't exist
+  and it's made for you. Rename or delete them anytime.
+- **Text notes** — paste or type anything. Each note can be **named**, **edited**, and
+  **collapsed**; long notes (keys, snippets) render full-width in monospace.
+- **Files** — drag-and-drop anywhere, paste an image from the clipboard, or upload.
+  Image **thumbnails are generated in your browser** before upload. Click an image for
+  a lightbox; other files download.
+- **Search** — one box searches note names, note text, and filenames across every folder.
+- **Share links** — create a **private, expiring, revocable** link to any item that
+  anyone can open *without logging in* (text → a clean read-only page, files → streamed).
+- **Trash + undo** — deleting moves to Trash with an Undo toast; restore, delete forever,
+  or empty trash. Nothing is lost to a mis-click.
+- **Light / dark theme** — light by default, one-tap dark toggle, remembered per device.
+- **Installable PWA** — add it to your phone's home screen; then **Share → plank-it**
+  from any app drops things straight into an *Inbox* folder. Works offline (app shell).
+
+---
+
+## How it's built
+
+Everything runs in **one Cloudflare Worker** — no server to manage, scales to zero.
+The same Worker serves the website *and* answers the API behind it.
 
 ```
-Browser  ──►  Cloudflare Worker  ──►  D1   (the index: folders + item metadata)
-   ▲              │              └──►  R2   (the actual file blobs + thumbnails)
-   └── static frontend (HTML/CSS/JS) served straight from /public
+Browser ──► Cloudflare Worker (Hono) ──► D1   (folders + item index + share links)
+   ▲             │                   └──► R2   (file blobs + thumbnails)
+   └── static frontend (HTML/CSS/JS) served from /public via the ASSETS binding
 ```
-
-### The pieces
 
 | Piece | What it is | Why |
 |-------|-----------|-----|
-| **Worker** | The whole app (API + serving the site) | One thing to deploy, runs everywhere, scales to zero |
-| **[Hono](https://hono.dev)** | A tiny routing framework inside the Worker | Keeps the code tidy without dragging in anything heavy |
-| **D1** | Cloudflare's SQL database | Holds folders + a lightweight *index* of every item |
-| **R2** | Cloudflare's object storage | Holds the heavy stuff — the file bytes + thumbnails |
+| **Worker** | The whole app (API + serving the site) | One thing to deploy, runs at the edge |
+| **[Hono](https://hono.dev)** | A tiny router inside the Worker | Tidy routing, nothing heavy |
+| **D1** | Cloudflare's SQL database | Folders + a lightweight *index* of every item, plus share links |
+| **R2** | Cloudflare's object storage | The heavy stuff — file bytes + thumbnails |
 
-**Why two stores?** Databases are bad at holding big binary files — slow, awkward,
-and they hit size limits fast. R2 is purpose-built for files (a private storage
-bucket). So D1 keeps a tidy little index row for each item (which folder, name, size,
-upload time, and *where in R2* the blob lives), and R2 holds the actual bytes. This
-is the standard Cloudflare pattern.
+**Why two stores?** Databases are slow and limited at holding big binary files. R2 is
+purpose-built for them. So D1 keeps a tidy index row per item (folder, name, size, time,
+and *where in R2* the bytes live) and R2 holds the actual blobs. Standard Cloudflare pattern.
 
-### How a request is routed
+### Request routing
 
-`wrangler.jsonc` sets `assets.run_worker_first: true`, so **every request hits the
-Worker first**. The Worker handles anything starting with `/api/`, and hands
-everything else to the `ASSETS` binding, which serves the static files in `/public`
-(falling back to `index.html` for unknown paths so the single-page app can route
-itself). See `src/index.ts` — the last line is the catch-all that does this.
+`wrangler.jsonc` sets `assets.run_worker_first: true`, so **every request hits the Worker
+first**. It handles `/api/*` and the public `/s/:token` share links itself, and hands
+everything else to the `ASSETS` binding, which serves `/public` (falling back to
+`index.html` for unknown paths so the single-page app can route itself).
+
+> A path-scoped `run_worker_first` rule was tried first but didn't reliably route to the
+> Worker in this Wrangler version, so the deterministic `true` form is used instead.
 
 ---
 
 ## Auth — just you
 
-There's no signup and no users table. Login is a **single password**.
+No signup, no users table. Login is a **single password**.
 
-- We never store the password. We store a one-way **PBKDF2 hash** of it in a secret
-  called `AUTH_PASSWORD_HASH`. ("Hashing" = scrambling it one-way; even if the data
-  leaked, nobody could read your real password.)
-- On a correct password, the Worker sets a **signed, HttpOnly, Secure cookie**
-  (signed using a secret called `SESSION_SECRET`). That cookie is the wristband that
-  says "this browser already logged in," so you don't re-type the password every
-  click. "Signed" means the browser can't forge or tamper with it.
-- Every `/api/*` route except the login check itself verifies that cookie first.
-
-All of this uses the browser/Worker's built-in **Web Crypto** — no crypto libraries.
-See `src/auth.ts`.
+- The password is never stored — only a one-way **PBKDF2-HMAC-SHA256** hash, in a secret
+  called `AUTH_PASSWORD_HASH`. (Production Workers cap PBKDF2 at **100,000 iterations**;
+  going higher throws only in production, so the code uses exactly that.)
+- A correct password sets a **signed, HttpOnly, Secure** cookie (HMAC with `SESSION_SECRET`).
+  Every `/api/*` route except login/probe verifies it first. All crypto is the built-in
+  Web Crypto API — no third-party libraries. See `src/auth.ts`.
 
 ---
 
 ## Data model (D1)
 
-Two tables. Full schema in `schema.sql`.
+Full schema in `schema.sql`.
 
 - **`folders`** — `id`, `name` (unique), `created_at`
-- **`items`** — `id`, `folder_id`, `type` (`text` | `file`), `text_content`,
-  `file_key` (R2 key), `thumb_key` (R2 key), `filename`, `mime_type`, `size_bytes`,
-  `created_at`
-
-Folders are created **on the fly**: drop something into a folder name that doesn't
-exist yet and it's created automatically.
+- **`items`** — `id`, `folder_id`, `type` (`text` | `file`), `title`, `text_content`,
+  `file_key`, `thumb_key`, `filename`, `mime_type`, `size_bytes`, `created_at`,
+  `deleted_at` (NULL = live; set = in Trash)
+- **`shares`** — `token` (PK), `item_id`, `expires_at` (NULL = never), `created_at`
 
 ---
 
-## Files & thumbnails
+## API reference
 
-- Uploads stream straight to R2 under a key like `{folder}/{uuid}-{filename}`.
-- **Thumbnails are made in your browser** (canvas resize to ~480px) *before* upload,
-  then stored in R2 too. Doing it client-side is free and keeps the Worker simple —
-  the browser does the resizing instead of us paying for an image service.
-- Non-image files get a generic file-type icon instead of a thumbnail.
-- Max upload size is **25 MB** (tunable via the `MAX_UPLOAD_BYTES` var in
-  `wrangler.jsonc`); anything bigger is rejected with a clear message.
+All routes are under `/api` and require the session cookie, except `POST /api/login`,
+`GET /api/me`, and the public `GET /s/:token`.
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| `POST` | `/api/login` | `{ password }` → sets session cookie |
+| `POST` | `/api/logout` | clears the cookie |
+| `GET`  | `/api/me` | `{ authenticated: bool }` |
+| `GET`  | `/api/folders` | list folders with (non-trashed) item counts |
+| `POST` | `/api/folders` | `{ name }` → create a folder |
+| `POST` | `/api/folders/:id` | `{ name }` → rename (duplicate names rejected) |
+| `DELETE` | `/api/folders/:id` | delete a folder + all its items (and R2 blobs) |
+| `GET`  | `/api/folders/:id/items` | list a folder's live items |
+| `GET`  | `/api/search?q=` | search names/text/filenames across folders |
+| `POST` | `/api/items/text` | `{ folder, text, title? }` → add a note (folder auto-created) |
+| `POST` | `/api/items/file` | multipart `folder`, `file`, optional `thumbnail` |
+| `POST` | `/api/items/:id` | `{ title?, text? }` → edit a note's name/content |
+| `DELETE` | `/api/items/:id` | move to Trash (`?purge` = permanent + R2 cleanup) |
+| `POST` | `/api/items/:id/restore` | restore from Trash |
+| `GET`  | `/api/trash` | list trashed items |
+| `DELETE` | `/api/trash` | empty Trash (permanent) |
+| `POST` | `/api/items/:id/share` | `{ hours }` (0 = never) → create a share link |
+| `GET`  | `/api/items/:id/shares` | list an item's active links |
+| `DELETE` | `/api/shares/:token` | revoke a link |
+| `GET`  | `/api/files/:id` | stream a file (`?download` forces download) |
+| `GET`  | `/api/thumbs/:id` | stream a thumbnail |
+| `POST` | `/api/share-target` | PWA share sheet → stows shared content into *Inbox* |
+| `GET`  | `/s/:token` | **public** share link (text page or streamed file) |
+
+> Edits and folder renames use `POST` (not `PATCH`): Cloudflare's static-asset layer
+> rejects `PATCH` before it reaches the Worker.
 
 ---
 
@@ -97,7 +137,7 @@ npm install
 
 # 1. Generate your password + secrets (writes .dev.vars, prints the password ONCE)
 node scripts/setup-secrets.mjs
-#    └─ or choose your own:  node scripts/setup-secrets.mjs --password "my password"
+#    or choose your own:  node scripts/setup-secrets.mjs --password "my password"
 
 # 2. Create the local database tables
 npm run db:init
@@ -106,26 +146,24 @@ npm run db:init
 npm run dev          # → http://127.0.0.1:8787
 ```
 
-Local dev uses a fake on-disk D1 + R2 (nothing touches your real Cloudflare account)
+Local dev uses an on-disk fake D1 + R2 (nothing touches your real Cloudflare account)
 and reads secrets from `.dev.vars`.
 
 ---
 
 ## Deploying to production (first time)
 
-You only do steps 1–4 once.
-
 ```bash
-# 1. Create the real database, then paste the printed database_id into wrangler.jsonc
+# 1. Create the database, then paste the printed database_id into wrangler.jsonc
 npx wrangler d1 create plankit
 
-# 2. Create the real storage bucket
+# 2. Create the storage bucket
 npx wrangler r2 bucket create plankit-files
 
 # 3. Create the tables in the real database
 npm run db:init:remote
 
-# 4. Push your secrets up (paste the values from .dev.vars when prompted)
+# 4. Push your secrets up (values from .dev.vars)
 npx wrangler secret put AUTH_PASSWORD_HASH
 npx wrangler secret put SESSION_SECRET
 
@@ -133,26 +171,29 @@ npx wrangler secret put SESSION_SECRET
 npm run deploy
 ```
 
-To put it on `plankit.clydeford.net`, add a custom domain to the Worker in the
-Cloudflare dashboard (Workers → plankit → Settings → Domains & Routes), or add a
-`routes` entry in `wrangler.jsonc`. The domain must be on your Cloudflare account.
+The custom domain `plankit.clydeford.net` is wired up via the `routes` entry in
+`wrangler.jsonc` (the zone must be on your Cloudflare account). Re-deploying later is just
+`npm run deploy`.
 
-Re-deploying later is just `npm run deploy`.
+### Database migrations
+
+The live schema was extended after launch with `title`, `deleted_at`, and the `shares`
+table. Fresh installs get everything from `schema.sql`; an existing database is migrated
+with one-off `ALTER TABLE` / `CREATE TABLE` commands via
+`npx wrangler d1 execute plankit --remote --command "…"`.
 
 ---
 
 ## Secrets & config — the Cloudflare way
 
-There is no single `.env` used by the Worker. Config lives in three places:
+No single `.env` is used by the Worker. Config lives in three places:
 
-- **Bindings** (D1, R2, assets) are declared in `wrangler.jsonc`.
+- **Bindings** (D1, R2, assets) and **vars** (`MAX_UPLOAD_BYTES`) are in `wrangler.jsonc`.
 - **Local dev secrets** live in `.dev.vars` (gitignored — never committed).
-- **Production secrets** are pushed with `wrangler secret put` (stored encrypted by
-  Cloudflare, never in the repo).
+- **Production secrets** are pushed with `wrangler secret put` (stored encrypted).
 
-> ⚠️ The `.env` file in this folder holds API tokens for *tooling* (wrangler/GitHub),
-> not app secrets. It's gitignored. Keep it private and rotate the tokens if it's
-> ever exposed.
+> The `.env` file holds API tokens for *tooling* (Wrangler / GitHub), not app secrets.
+> It's gitignored — keep it private and rotate the tokens if it's ever exposed.
 
 ---
 
@@ -160,37 +201,28 @@ There is no single `.env` used by the Worker. Config lives in three places:
 
 ```
 plankit/
-├── wrangler.jsonc          # Worker config + bindings (D1, R2, assets)
-├── schema.sql              # D1 table definitions
+├── wrangler.jsonc          # Worker config: bindings, assets, custom domain, vars
+├── schema.sql              # D1 tables (folders, items, shares)
 ├── src/
-│   ├── index.ts            # the Worker: routing, API, R2 serving
+│   ├── index.ts            # the Worker: routing, API, shares, R2 serving
 │   └── auth.ts             # password hashing + signed session cookies
 ├── public/                 # the frontend (served as static assets)
 │   ├── index.html
 │   ├── styles.css
-│   └── app.js
+│   ├── app.js
+│   ├── manifest.webmanifest, sw.js, icon-192.png, icon-512.png   # PWA
 └── scripts/
-    └── setup-secrets.mjs   # one-time password + secret generator
+    ├── setup-secrets.mjs   # one-time password + secret generator
+    └── make-icons.mjs      # generates the PWA icons
 ```
 
 ---
 
-## API reference
+## Things worth knowing
 
-All routes are under `/api`. Everything except `POST /api/login` and `GET /api/me`
-requires the session cookie.
-
-| Method | Path | Purpose |
-|--------|------|---------|
-| `POST` | `/api/login` | `{ password }` → sets session cookie |
-| `POST` | `/api/logout` | clears the cookie |
-| `GET`  | `/api/me` | `{ authenticated: bool }` |
-| `GET`  | `/api/folders` | list folders with item counts |
-| `POST` | `/api/folders` | `{ name }` → create a folder |
-| `DELETE` | `/api/folders/:id` | delete a folder + all its items (and R2 blobs) |
-| `GET`  | `/api/folders/:id/items` | list items in a folder |
-| `POST` | `/api/items/text` | `{ folder, text }` → add a text note (folder auto-created) |
-| `POST` | `/api/items/file` | multipart `folder`, `file`, optional `thumbnail` |
-| `DELETE` | `/api/items/:id` | delete one item (+ its R2 blobs) |
-| `GET`  | `/api/files/:id` | stream the file (`?download` to force download) |
-| `GET`  | `/api/thumbs/:id` | stream the thumbnail |
+- **Share links are unauthenticated by design** — anyone with the URL can view that one
+  item until it expires or you revoke it. Mind what you share.
+- **Offline cache** — the service worker caches the app shell, so after a deploy your
+  phone may show an older copy until you reopen the app / pull to refresh.
+- **Max upload** is 25 MB (tunable via `MAX_UPLOAD_BYTES` in `wrangler.jsonc`).
+- **iOS** can "Add to Home Screen" but doesn't support the Android share-target (Apple).
