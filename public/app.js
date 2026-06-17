@@ -18,7 +18,8 @@ const FILE_ICONS = {
   mp3: "🎵", wav: "🎵", mp4: "🎬", mov: "🎬", default: "📎",
 };
 
-let state = { view: "home", folderId: null, folderName: null };
+// When a folder modal is open, openFolderId/Name are set; otherwise null (home).
+let state = { openFolderId: null, openFolderName: null };
 
 // ── API helpers ──────────────────────────────────────────────────────────────
 
@@ -68,7 +69,7 @@ $("#login-form").addEventListener("submit", async (e) => {
     });
     $("#password").value = "";
     showApp();
-    goHome();
+    loadHome();
   } catch (err) {
     errBox.textContent = err.message === "unauthenticated" ? "Incorrect password" : err.message;
     errBox.classList.remove("hidden");
@@ -82,30 +83,31 @@ $("#logout").addEventListener("click", async () => {
 
 // ── Navigation ─────────────────────────────────────────────────────────────
 
-$("#brand-home").addEventListener("click", goHome);
+$("#brand-home").addEventListener("click", closeFolder);
+$("#modal-close").addEventListener("click", closeFolder);
+$("#folder-modal").addEventListener("click", (e) => {
+  if (e.target.id === "folder-modal") closeFolder(); // click the backdrop, not the card
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !$("#folder-modal").classList.contains("hidden")) closeFolder();
+});
 
-function goHome() {
-  state = { view: "home", folderId: null, folderName: null };
-  $("#composer-folder").disabled = false;
-  $("#composer-folder").value = "";
-  renderCrumbs();
-  loadHome();
-}
-
+// Open a folder in the large modal.
 async function openFolder(id, name) {
-  state = { view: "folder", folderId: id, folderName: name };
-  $("#composer-folder").value = name;
-  $("#composer-folder").disabled = true;
-  renderCrumbs();
+  state.openFolderId = id;
+  state.openFolderName = name;
+  $("#modal-title").textContent = name;
+  $("#modal-text").value = "";
+  $("#modal-body").innerHTML = "";
+  $("#folder-modal").classList.remove("hidden");
   await loadFolder(id);
 }
 
-function renderCrumbs() {
-  const crumbs = $("#crumbs");
-  crumbs.innerHTML = "";
-  if (state.view === "folder") {
-    crumbs.append("/ ", el("b", { textContent: state.folderName }));
-  }
+function closeFolder() {
+  $("#folder-modal").classList.add("hidden");
+  state.openFolderId = null;
+  state.openFolderName = null;
+  loadHome(); // refresh folder grid (counts may have changed)
 }
 
 // ── Home view (folders) ──────────────────────────────────────────────────────
@@ -177,8 +179,8 @@ function refreshFolderDatalist(folders) {
 // ── Folder view (items) ──────────────────────────────────────────────────────
 
 async function loadFolder(id) {
-  const view = $("#view");
-  view.innerHTML = "";
+  const body = $("#modal-body");
+  body.innerHTML = "";
   let data;
   try {
     data = await api(`/api/folders/${id}/items`);
@@ -186,18 +188,18 @@ async function loadFolder(id) {
     return;
   }
 
-  view.append(
+  body.append(
     el("div", { className: "section-title" }, el("h2", { textContent: `${data.items.length} item${data.items.length === 1 ? "" : "s"}` }))
   );
 
   if (!data.items.length) {
-    view.append(el("div", { className: "empty", textContent: "Empty folder. Add text above or drop files here." }));
+    body.append(el("div", { className: "empty", textContent: "Empty folder. Add text above or drop files here." }));
     return;
   }
 
   const grid = el("div", { className: "grid-items" });
   for (const item of data.items) grid.append(renderItem(item));
-  view.append(grid);
+  body.append(grid);
 }
 
 function renderItem(item) {
@@ -263,17 +265,26 @@ function downloadFile(id) {
 // ── Composer: add text + upload files ────────────────────────────────────────
 
 function currentFolderName() {
-  return (state.view === "folder" ? state.folderName : $("#composer-folder").value).trim();
+  return (state.openFolderId ? state.openFolderName : $("#composer-folder").value).trim();
+}
+
+// The active text box is the modal's when a folder is open, else the top one.
+function activeTextarea() {
+  return state.openFolderId ? $("#modal-text") : $("#composer-text");
 }
 
 $("#add-text-btn").addEventListener("click", addText);
-$("#composer-text").addEventListener("keydown", (e) => {
-  if ((e.metaKey || e.ctrlKey) && e.key === "Enter") addText();
-});
+$("#modal-add-text").addEventListener("click", addText);
+for (const id of ["composer-text", "modal-text"]) {
+  $("#" + id).addEventListener("keydown", (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") addText();
+  });
+}
 
 async function addText() {
   const folder = currentFolderName();
-  const text = $("#composer-text").value;
+  const ta = activeTextarea();
+  const text = ta.value;
   if (!folder) return toast("Name a folder first", true);
   if (!text.trim()) return toast("Nothing to add", true);
   try {
@@ -282,7 +293,7 @@ async function addText() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ folder, text }),
     });
-    $("#composer-text").value = "";
+    ta.value = "";
     toast("Text added");
     await refreshCurrentView();
   } catch (err) {
@@ -290,10 +301,12 @@ async function addText() {
   }
 }
 
-$("#upload-btn").addEventListener("click", () => {
+function triggerUpload() {
   if (!currentFolderName()) return toast("Name a folder first", true);
   $("#file-input").click();
-});
+}
+$("#upload-btn").addEventListener("click", triggerUpload);
+$("#modal-upload").addEventListener("click", triggerUpload);
 $("#file-input").addEventListener("change", (e) => {
   uploadFiles([...e.target.files]);
   e.target.value = "";
@@ -342,10 +355,9 @@ async function makeThumbnail(file) {
 }
 
 async function refreshCurrentView() {
-  if (state.view === "folder") {
-    await loadFolder(state.folderId);
+  if (state.openFolderId) {
+    await loadFolder(state.openFolderId);
   } else {
-    // adding to a brand-new folder name from home → jump into it
     await loadHome();
   }
 }
@@ -415,7 +427,7 @@ function when(iso) {
     const { authenticated } = await api("/api/me");
     if (authenticated) {
       showApp();
-      goHome();
+      loadHome();
     } else {
       showLogin();
     }

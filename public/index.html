@@ -55,6 +55,24 @@
       <main id="view" class="view"></main>
     </div>
 
+    <!-- Folder modal -->
+    <div id="folder-modal" class="modal hidden">
+      <div class="modal-card">
+        <header class="modal-head">
+          <h2 id="modal-title" class="modal-title"></h2>
+          <button id="modal-close" class="btn btn--ghost" aria-label="Close">Close ✕</button>
+        </header>
+        <div class="modal-composer">
+          <textarea id="modal-text" class="dump" rows="2" placeholder="Paste or type text into this folder. Or drop files anywhere."></textarea>
+          <div class="modal-composer-actions">
+            <button id="modal-upload" class="btn btn--ghost">Upload files</button>
+            <button id="modal-add-text" class="btn btn--accent">Add text</button>
+          </div>
+        </div>
+        <div id="modal-body" class="modal-body"></div>
+      </div>
+    </div>
+
     <!-- Drag-and-drop overlay -->
     <div id="drop-overlay" class="drop-overlay hidden"><div>Drop to upload</div></div>
 

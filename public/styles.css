@@ -326,6 +326,66 @@ input, textarea { font: inherit; color: var(--text); }
   color: var(--text);
 }
 
+/* ── Folder modal ──────────────────────────────────────────────────────── */
+.modal {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  background: rgba(6, 6, 8, 0.7);
+  backdrop-filter: blur(6px);
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  animation: rise 0.15s ease;
+}
+.modal-card {
+  width: min(1000px, 94vw);
+  height: min(860px, 90vh);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 18px 22px;
+  border-bottom: 1px solid var(--border);
+}
+.modal-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.modal-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 22px;
+  border-bottom: 1px solid var(--border);
+}
+.modal-composer-actions { display: flex; gap: 10px; justify-content: flex-end; }
+.modal-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 18px 22px 26px;
+}
+
+@media (max-width: 560px) {
+  .modal { padding: 0; }
+  .modal-card { width: 100vw; height: 100dvh; border-radius: 0; border: none; }
+  .modal-composer-actions .btn { flex: 1; }
+}
+
 /* ── Lightbox ──────────────────────────────────────────────────────────── */
 .lightbox {
   position: fixed;
