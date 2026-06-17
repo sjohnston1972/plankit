@@ -99,7 +99,7 @@ function escapeHtml(s: string): string {
 function sharedTextPage(title: string, body: string): string {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${escapeHtml(title)} · plankit</title>
+<title>${escapeHtml(title)} · plank-it</title>
 <style>
   :root{color-scheme:light dark}
   body{margin:0;background:#f4f5fb;color:#1b1c24;font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;line-height:1.5}
@@ -111,10 +111,10 @@ function sharedTextPage(title: string, body: string): string {
   footer{margin-top:24px;color:#6a6d7d;font-size:13px}
   @media (prefers-color-scheme:dark){body{background:#0c0c0f;color:#e9e9ee}pre{background:#15151a;border-color:#26262f;box-shadow:none}.brand,.dot{color:#7c6cff}.dot{background:#7c6cff}footer{color:#8b8b97}}
 </style></head><body><main>
-<div class="brand"><span class="dot"></span>plankit</div>
+<div class="brand"><span class="dot"></span>plank-it</div>
 <h1>${escapeHtml(title)}</h1>
 <pre>${escapeHtml(body)}</pre>
-<footer>Shared via plankit</footer>
+<footer>Shared via plank-it</footer>
 </main></body></html>`;
 }
 
@@ -274,6 +274,42 @@ app.post("/api/items/text", async (c) => {
     .bind(f.id, text)
     .run();
   return c.json({ ok: true, id: res.meta.last_row_id, folder: f });
+});
+
+// PWA share-target: the phone's "Share → plank-it" lands here. Stows shared
+// text/links/files into an "Inbox" folder, then bounces back to the app.
+app.post("/api/share-target", async (c) => {
+  const form = await c.req.formData();
+  const f = await getOrCreateFolder(c.env.DB, "Inbox");
+
+  const title = String(form.get("title") ?? "").trim();
+  const text = String(form.get("text") ?? "").trim();
+  const url = String(form.get("url") ?? "").trim();
+  const combined = [title, text, url].filter(Boolean).join("\n");
+  if (combined) {
+    await c.env.DB.prepare("INSERT INTO items (folder_id, type, text_content) VALUES (?, 'text', ?)")
+      .bind(f.id, combined)
+      .run();
+  }
+
+  for (const entry of form.getAll("files") as unknown[]) {
+    if (!(entry instanceof File) || entry.size === 0) continue;
+    if (entry.size > maxUpload(c.env)) continue;
+    const fileId = crypto.randomUUID();
+    const safeName = entry.name || "shared-file";
+    const fileKey = `${slug(f.name)}/${fileId}-${safeName}`;
+    await c.env.BUCKET.put(fileKey, entry.stream(), {
+      httpMetadata: { contentType: entry.type || "application/octet-stream" },
+    });
+    await c.env.DB.prepare(
+      `INSERT INTO items (folder_id, type, file_key, filename, mime_type, size_bytes)
+       VALUES (?, 'file', ?, ?, ?, ?)`
+    )
+      .bind(f.id, fileKey, safeName, entry.type || "application/octet-stream", entry.size)
+      .run();
+  }
+
+  return c.redirect("/", 303);
 });
 
 // Upload a file (and optional client-generated thumbnail). multipart/form-data.

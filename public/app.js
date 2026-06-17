@@ -427,8 +427,11 @@ function renderItem(item) {
     tools.append(edit, copy);
   } else {
     const isImage = (item.mime_type || "").startsWith("image/");
-    if (isImage && item.thumb_key) {
-      const img = el("img", { className: "thumb", src: `/api/thumbs/${item.id}`, alt: item.filename, loading: "lazy" });
+    if (isImage) {
+      // Use the thumbnail if we have one, else fall back to the full image
+      // (e.g. images added via the phone share sheet have no thumbnail).
+      const src = item.thumb_key ? `/api/thumbs/${item.id}` : `/api/files/${item.id}`;
+      const img = el("img", { className: "thumb", src, alt: item.filename, loading: "lazy" });
       img.addEventListener("click", () => openLightbox(`/api/files/${item.id}`));
       card.append(img);
     } else {
@@ -846,6 +849,23 @@ window.addEventListener("drop", (e) => {
   if (files.length) uploadFiles(files);
 });
 
+// Paste an image (or file) from the clipboard → upload to the active folder.
+window.addEventListener("paste", (e) => {
+  if ($("#app").classList.contains("hidden")) return; // logged out
+  const items = (e.clipboardData && e.clipboardData.items) || [];
+  const files = [];
+  for (const it of items) {
+    if (it.kind === "file") {
+      const f = it.getAsFile();
+      if (f) files.push(f);
+    }
+  }
+  if (files.length) {
+    e.preventDefault();
+    uploadFiles(files);
+  }
+});
+
 // ── Lightbox ─────────────────────────────────────────────────────────────────
 
 function openLightbox(src) {
@@ -894,3 +914,8 @@ function when(iso) {
     showLogin();
   }
 })();
+
+// Register the service worker (makes the app installable + work offline).
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => navigator.serviceWorker.register("/sw.js").catch(() => {}));
+}
