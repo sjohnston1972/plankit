@@ -14,6 +14,7 @@
   --radius: 14px;
   --shadow: 0 14px 38px rgba(35, 35, 70, 0.10);
   --topbar-bg: rgba(255, 255, 255, 0.72);
+  --btn-hover: #e2e4f0;
   --glow:
     radial-gradient(900px 520px at 84% -14%, rgba(107, 92, 240, 0.18), transparent 60%),
     radial-gradient(680px 460px at -5% 2%, rgba(255, 120, 170, 0.12), transparent 55%);
@@ -32,6 +33,7 @@
   --danger: #ff5d62;
   --shadow: 0 12px 34px rgba(0, 0, 0, 0.5);
   --topbar-bg: rgba(12, 12, 15, 0.78);
+  --btn-hover: #24242d;
   --glow:
     radial-gradient(900px 520px at 84% -14%, rgba(124, 108, 255, 0.20), transparent 60%),
     radial-gradient(680px 460px at -5% 2%, rgba(255, 90, 140, 0.09), transparent 55%);
@@ -75,7 +77,7 @@ input, textarea { font: inherit; color: var(--text); }
   transition: transform 0.08s ease, background 0.15s ease, border-color 0.15s ease;
   white-space: nowrap;
 }
-.btn:hover { background: #24242d; }
+.btn:hover { background: var(--btn-hover); }
 .btn:active { transform: translateY(1px); }
 .btn--accent {
   background: var(--accent);
