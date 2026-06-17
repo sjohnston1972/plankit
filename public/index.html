@@ -17,9 +17,11 @@
     <main id="login" class="login hidden">
       <form id="login-form" class="login-card">
         <div class="brand brand--big"><span class="dot"></span>plankit</div>
+        <p class="tagline">Plank it away — stow anything somewhere safe, and reach it from anywhere.</p>
         <input id="password" type="password" placeholder="Password" autocomplete="current-password" required />
         <button type="submit" class="btn btn--accent">Unlock</button>
         <p id="login-error" class="error hidden"></p>
+        <p class="etym">Scots — <em>plank</em> (v.): to hide or stow something away in a safe, secret place. <span class="muted">“I've planked the keys in the drawer.”</span></p>
       </form>
     </main>
 
@@ -27,7 +29,7 @@
     <div id="app" class="hidden">
       <header class="topbar">
         <button id="brand-home" class="brand" title="Home"><span class="dot"></span>plankit</button>
-        <nav id="crumbs" class="crumbs"></nav>
+        <input id="search" class="search" type="search" placeholder="Search everything…" autocomplete="off" />
         <button id="theme-btn" class="btn btn--ghost" title="Toggle light / dark" aria-label="Toggle theme">🌙</button>
         <button id="trash-btn" class="btn btn--ghost">Trash</button>
         <button id="logout" class="btn btn--ghost">Log out</button>

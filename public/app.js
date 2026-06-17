@@ -159,6 +159,14 @@ document.addEventListener("keydown", (e) => {
 });
 $("#trash-btn").addEventListener("click", openTrash);
 
+// Search (debounced). Empty query restores the folder grid.
+let searchTimer;
+$("#search").addEventListener("input", (e) => {
+  clearTimeout(searchTimer);
+  const q = e.target.value.trim();
+  searchTimer = setTimeout(() => (q ? runSearch(q) : loadHome()), 200);
+});
+
 // Open a folder in the large modal.
 async function openFolder(id, name) {
   state.openFolderId = id;
@@ -190,6 +198,7 @@ function closeFolder() {
   state.openFolderId = null;
   state.openFolderName = null;
   state.trash = false;
+  $("#search").value = "";
   loadHome(); // refresh folder grid (counts may have changed)
 }
 
@@ -308,6 +317,55 @@ function renameFolder(card, f) {
     if (e.key === "Enter") commit();
     if (e.key === "Escape") { done = true; loadHome(); }
   });
+}
+
+// ── Search results ───────────────────────────────────────────────────────────
+
+async function runSearch(q) {
+  const view = $("#view");
+  let data;
+  try {
+    data = await api(`/api/search?q=${encodeURIComponent(q)}`);
+  } catch {
+    return;
+  }
+  view.innerHTML = "";
+  view.append(
+    el(
+      "div",
+      { className: "section-title" },
+      el("h2", { textContent: `${data.items.length} result${data.items.length === 1 ? "" : "s"} for “${q}”` })
+    )
+  );
+  if (!data.items.length) {
+    view.append(el("div", { className: "empty", textContent: "No matches. Try different words." }));
+    return;
+  }
+  const list = el("div", { className: "trash-list" });
+  for (const item of data.items) list.append(renderResult(item));
+  view.append(list);
+}
+
+function renderResult(item) {
+  const label = item.type === "text" ? textTitle(item) : item.filename;
+  const snippet =
+    item.type === "text"
+      ? (item.text_content || "").replace(/\s+/g, " ").trim().slice(0, 120)
+      : `${item.mime_type || "file"} · ${humanSize(item.size_bytes)}`;
+  const info = el(
+    "div",
+    { className: "trash-info" },
+    el("div", { className: "trash-name", textContent: label }),
+    el("div", { className: "trash-meta muted", textContent: `📁 ${item.folder_name} · ${snippet}` })
+  );
+  const row = el(
+    "div",
+    { className: "trash-row result-row" },
+    info,
+    el("div", { className: "trash-meta muted", textContent: when(item.created_at) })
+  );
+  row.addEventListener("click", () => openFolder(item.folder_id, item.folder_name));
+  return row;
 }
 
 // ── Folder view (items) ──────────────────────────────────────────────────────

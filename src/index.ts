@@ -175,6 +175,27 @@ app.delete("/api/folders/:id", async (c) => {
 
 // ── items ──────────────────────────────────────────────────────────────────
 
+// Search items by name, text, or filename across all (non-trashed) folders.
+app.get("/api/search", async (c) => {
+  const raw = (c.req.query("q") || "").trim();
+  if (!raw) return c.json({ items: [] });
+  const like = "%" + raw.replace(/[\\%_]/g, (ch) => "\\" + ch) + "%";
+  const { results } = await c.env.DB.prepare(
+    `SELECT i.id, i.type, i.title, i.text_content, i.filename, i.mime_type,
+            i.size_bytes, i.thumb_key, i.created_at, i.folder_id, f.name AS folder_name
+     FROM items i JOIN folders f ON f.id = i.folder_id
+     WHERE i.deleted_at IS NULL
+       AND ( i.title LIKE ?1 ESCAPE '\\'
+          OR i.text_content LIKE ?1 ESCAPE '\\'
+          OR i.filename LIKE ?1 ESCAPE '\\' )
+     ORDER BY i.created_at DESC
+     LIMIT 100`
+  )
+    .bind(like)
+    .all();
+  return c.json({ items: results });
+});
+
 app.get("/api/folders/:id/items", async (c) => {
   const id = Number(c.req.param("id"));
   if (!Number.isInteger(id)) return c.json({ error: "Bad id" }, 400);
