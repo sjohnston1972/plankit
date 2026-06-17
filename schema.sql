@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS items (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
   folder_id     INTEGER NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
   type          TEXT NOT NULL CHECK (type IN ('text', 'file')),
+  title         TEXT,            -- optional, user-given name for the item
   text_content  TEXT,            -- set when type = 'text'
   file_key      TEXT,            -- R2 key of the blob, when type = 'file'
   thumb_key     TEXT,            -- R2 key of the thumbnail, if one exists

@@ -168,7 +168,7 @@ app.get("/api/folders/:id/items", async (c) => {
   if (!folder) return c.json({ error: "Folder not found" }, 404);
 
   const { results } = await c.env.DB.prepare(
-    `SELECT id, type, text_content, filename, mime_type, size_bytes, thumb_key, created_at
+    `SELECT id, type, title, text_content, filename, mime_type, size_bytes, thumb_key, created_at
      FROM items WHERE folder_id = ? ORDER BY created_at DESC, id DESC`
   )
     .bind(id)
@@ -233,6 +233,37 @@ app.post("/api/items/file", async (c) => {
     .run();
 
   return c.json({ ok: true, id: res.meta.last_row_id, folder: f });
+});
+
+// Edit an item's name (title) and/or, for text notes, its content.
+// Uses POST (not PATCH): Cloudflare's static-asset layer rejects PATCH with 405
+// before it reaches the Worker, even with run_worker_first.
+app.post("/api/items/:id", async (c) => {
+  const id = Number(c.req.param("id"));
+  if (!Number.isInteger(id)) return c.json({ error: "Bad id" }, 400);
+
+  const { title, text } = await c.req
+    .json<{ title?: string; text?: string }>()
+    .catch(() => ({ title: undefined, text: undefined }));
+
+  const item = await c.env.DB.prepare("SELECT id, type FROM items WHERE id = ?")
+    .bind(id)
+    .first<{ id: number; type: string }>();
+  if (!item) return c.json({ error: "Not found" }, 404);
+
+  const newTitle = typeof title === "string" ? title.trim() || null : undefined;
+  const newText = typeof text === "string" && item.type === "text" ? text : undefined;
+
+  if (newTitle !== undefined && newText !== undefined) {
+    await c.env.DB.prepare("UPDATE items SET title = ?, text_content = ? WHERE id = ?")
+      .bind(newTitle, newText, id)
+      .run();
+  } else if (newTitle !== undefined) {
+    await c.env.DB.prepare("UPDATE items SET title = ? WHERE id = ?").bind(newTitle, id).run();
+  } else if (newText !== undefined) {
+    await c.env.DB.prepare("UPDATE items SET text_content = ? WHERE id = ?").bind(newText, id).run();
+  }
+  return c.json({ ok: true });
 });
 
 app.delete("/api/items/:id", async (c) => {

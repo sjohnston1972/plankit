@@ -280,6 +280,64 @@ input, textarea { font: inherit; color: var(--text); }
   line-height: 1.55;
   padding: 16px 18px;
 }
+
+/* Collapsible header with the note's name */
+.text-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  cursor: pointer;
+  border-bottom: 1px solid var(--border);
+  user-select: none;
+}
+.text-head:hover { background: var(--surface-2); }
+.caret {
+  color: var(--muted);
+  font-size: 12px;
+  transition: transform 0.15s ease;
+  flex: none;
+}
+.text-title {
+  font-weight: 600;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Collapsed: hide body + footer, rotate the caret, drop the header border */
+.card--text.collapsed .text-body,
+.card--text.collapsed .meta { display: none; }
+.card--text.collapsed .text-head { border-bottom: none; }
+.card--text.collapsed .caret { transform: rotate(-90deg); }
+
+/* Inline editor (name + content) */
+.text-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+}
+.text-editor .text-name-input,
+.text-editor .text-edit {
+  width: 100%;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  outline: none;
+}
+.text-editor .text-name-input:focus,
+.text-editor .text-edit:focus { border-color: var(--accent); }
+.text-editor .text-edit {
+  min-height: 240px;
+  resize: vertical;
+  font-family: ui-monospace, "SF Mono", "Cascadia Code", Menlo, Consolas, monospace;
+  font-size: 13px;
+  line-height: 1.55;
+}
+.edit-actions { display: flex; gap: 10px; justify-content: flex-end; }
 .card .meta {
   display: flex;
   align-items: center;

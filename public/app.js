@@ -207,17 +207,32 @@ function renderItem(item) {
   const tools = el("div", { className: "card-tools" });
 
   if (item.type === "text") {
-    card.className = "card card--text"; // full-width, readable text block
-    card.append(el("div", { className: "text-body", textContent: item.text_content }));
-    card.append(el("div", { className: "meta" }, el("span", { className: "name", textContent: when(item.created_at) })));
+    card.className = "card card--text"; // full-width, collapsible text block
 
+    // Header: caret + name. Clicking it collapses/expands the body.
+    const caret = el("span", { className: "caret", textContent: "▾" });
+    const titleEl = el("div", { className: "text-title", textContent: textTitle(item) });
+    const head = el("div", { className: "text-head" }, caret, titleEl);
+    head.addEventListener("click", () => card.classList.toggle("collapsed"));
+
+    const body = el("div", { className: "text-body", textContent: item.text_content });
+    const meta = el("div", { className: "meta" }, el("span", { className: "name", textContent: when(item.created_at) }));
+
+    card.append(head, body, meta);
+
+    // Edit: name + content, with Save / Cancel.
+    const edit = el("button", { className: "icon-btn edit", title: "Edit", textContent: "✎" });
+    edit.addEventListener("click", (e) => {
+      e.stopPropagation();
+      enterTextEdit(card, item);
+    });
     const copy = el("button", { className: "icon-btn copy", title: "Copy", textContent: "⧉" });
     copy.addEventListener("click", async (e) => {
       e.stopPropagation();
       try { await navigator.clipboard.writeText(item.text_content); toast("Copied"); }
       catch { toast("Could not copy", true); }
     });
-    tools.append(copy);
+    tools.append(edit, copy);
   } else {
     const isImage = (item.mime_type || "").startsWith("image/");
     if (isImage && item.thumb_key) {
@@ -254,6 +269,57 @@ function renderItem(item) {
   tools.append(del);
   card.append(tools);
   return card;
+}
+
+// The header label for a text note: its name, else the first line, else "Untitled".
+function textTitle(item) {
+  const name = (item.title || "").trim();
+  if (name) return name;
+  const firstLine = (item.text_content || "").split("\n").find((l) => l.trim());
+  return firstLine ? firstLine.trim().slice(0, 80) : "Untitled note";
+}
+
+// Turn a text card into an inline editor for its name and content.
+function enterTextEdit(card, item) {
+  card.classList.remove("collapsed");
+  card.innerHTML = "";
+
+  const nameInput = el("input", {
+    className: "text-name-input",
+    type: "text",
+    value: item.title || "",
+    placeholder: "Name (optional)",
+  });
+  const textArea = el("textarea", { className: "text-edit" });
+  textArea.value = item.text_content || "";
+
+  const save = el("button", { className: "btn btn--accent", textContent: "Save" });
+  const cancel = el("button", { className: "btn btn--ghost", textContent: "Cancel" });
+  const actions = el("div", { className: "edit-actions" }, cancel, save);
+
+  card.append(el("div", { className: "text-editor" }, nameInput, textArea, actions));
+  textArea.focus();
+
+  cancel.addEventListener("click", () => refreshCurrentView());
+  save.addEventListener("click", async () => {
+    if (!textArea.value.trim()) return toast("Text can't be empty", true);
+    try {
+      await api(`/api/items/${item.id}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: nameInput.value, text: textArea.value }),
+      });
+      toast("Saved");
+      await refreshCurrentView();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
+  // Ctrl/Cmd+Enter to save, Esc to cancel — without bubbling to the modal's Esc handler.
+  textArea.addEventListener("keydown", (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") save.click();
+    if (e.key === "Escape") { e.stopPropagation(); cancel.click(); }
+  });
 }
 
 function downloadFile(id) {
