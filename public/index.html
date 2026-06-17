@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="theme-color" content="#f4f5fb" />
-    <title>plank-it</title>
+    <title>Sign in</title>
     <script>
       // Apply saved theme before first paint to avoid a flash. Default = light.
       try { if (localStorage.getItem("plankit-theme") === "dark") document.documentElement.setAttribute("data-theme", "dark"); } catch (e) {}
@@ -18,12 +18,9 @@
     <!-- ── Login screen ─────────────────────────────────────────────────── -->
     <main id="login" class="login hidden">
       <form id="login-form" class="login-card">
-        <div class="brand brand--big"><span class="dot"></span>plank-it</div>
-        <p class="tagline">Plank it away — stow anything somewhere safe, and reach it from anywhere.</p>
         <input id="password" type="password" placeholder="Password" autocomplete="current-password" required />
         <button type="submit" class="btn btn--accent">Unlock</button>
         <p id="login-error" class="error hidden"></p>
-        <p class="etym">Scots — <em>plank</em> (v.): to hide or stow something away in a safe, secret place. <span class="muted">“I've planked the keys in the drawer.”</span></p>
       </form>
     </main>
 
@@ -36,6 +33,15 @@
         <button id="trash-btn" class="btn btn--ghost">Trash</button>
         <button id="logout" class="btn btn--ghost">Log out</button>
       </header>
+
+      <!-- PWA install hint -->
+      <div id="install-banner" class="install-banner hidden">
+        <span id="install-text">Install plank-it as an app for quick access.</span>
+        <span class="install-actions">
+          <button id="install-btn" class="btn btn--accent">Install</button>
+          <button id="install-dismiss" class="btn btn--ghost">Not now</button>
+        </span>
+      </div>
 
       <!-- Composer: paste text / upload files into a folder -->
       <section class="composer" id="composer">

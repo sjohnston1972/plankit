@@ -109,11 +109,13 @@ applyTheme(document.documentElement.getAttribute("data-theme") === "dark" ? "dar
 // ── Auth ─────────────────────────────────────────────────────────────────────
 
 function showLogin() {
+  document.title = "Sign in";
   $("#app").classList.add("hidden");
   $("#login").classList.remove("hidden");
   $("#password").focus();
 }
 function showApp() {
+  document.title = "plank-it";
   $("#login").classList.add("hidden");
   $("#app").classList.remove("hidden");
 }
@@ -918,4 +920,44 @@ function when(iso) {
 // Register the service worker (makes the app installable + work offline).
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => navigator.serviceWorker.register("/sw.js").catch(() => {}));
+}
+
+// ── Install hint (PWA) ───────────────────────────────────────────────────────
+
+let deferredInstall = null;
+const installDismissed = () => {
+  try { return localStorage.getItem("plankit-install-dismissed") === "1"; } catch { return false; }
+};
+const isStandalone = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+
+function showInstall(text, withButton) {
+  if (installDismissed() || isStandalone()) return;
+  $("#install-text").textContent = text;
+  $("#install-btn").classList.toggle("hidden", !withButton);
+  $("#install-banner").classList.remove("hidden");
+}
+function hideInstall() {
+  $("#install-banner").classList.add("hidden");
+}
+
+window.addEventListener("beforeinstallprompt", (e) => {
+  e.preventDefault();
+  deferredInstall = e;
+  showInstall("Install plank-it as an app for quick access.", true);
+});
+$("#install-btn").addEventListener("click", async () => {
+  if (!deferredInstall) return;
+  deferredInstall.prompt();
+  await deferredInstall.userChoice;
+  deferredInstall = null;
+  hideInstall();
+});
+$("#install-dismiss").addEventListener("click", () => {
+  try { localStorage.setItem("plankit-install-dismissed", "1"); } catch {}
+  hideInstall();
+});
+window.addEventListener("appinstalled", hideInstall);
+// iOS Safari has no beforeinstallprompt — show manual steps instead.
+if (/iphone|ipad|ipod/i.test(navigator.userAgent) && !isStandalone()) {
+  showInstall("To install: tap Share, then “Add to Home Screen”.", false);
 }
