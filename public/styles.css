@@ -269,10 +269,12 @@ input, textarea { font: inherit; color: var(--text); }
   flex: 1;
 }
 
-/* Text notes span the full modal width and read like a document block. */
+/* Text notes span the full modal width and read like a document block.
+   They expand to their full height so the modal body is the only scrollbar. */
 .card--text { grid-column: 1 / -1; }
 .card--text .text-body {
-  max-height: 55vh;
+  max-height: none;
+  overflow: visible;
   font-family: ui-monospace, "SF Mono", "Cascadia Code", Menlo, Consolas, monospace;
   font-size: 13px;
   line-height: 1.55;
