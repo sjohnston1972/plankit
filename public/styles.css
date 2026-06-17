@@ -414,6 +414,10 @@ input, textarea { font: inherit; color: var(--text); }
   transition: opacity 0.12s ease;
 }
 .card:hover .card-tools, .folder-card:hover .folder-tools { opacity: 1; }
+/* Touch devices have no hover, so always show the controls (delete, share, etc.). */
+@media (hover: none) {
+  .card-tools, .folder-tools { opacity: 1; }
+}
 .icon-btn {
   width: 30px;
   height: 30px;
