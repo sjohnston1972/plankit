@@ -446,6 +446,12 @@ function renderItem(item) {
     );
   }
 
+  const share = el("button", { className: "icon-btn copy", title: "Share link", textContent: "🔗" });
+  share.addEventListener("click", (e) => {
+    e.stopPropagation();
+    openShareDialog(item);
+  });
+
   const del = el("button", { className: "icon-btn", title: "Delete", textContent: "🗑" });
   del.addEventListener("click", async (e) => {
     e.stopPropagation();
@@ -467,9 +473,108 @@ function renderItem(item) {
       toast(err.message, true);
     }
   });
-  tools.append(del);
+  tools.append(share, del);
   card.append(tools);
   return card;
+}
+
+// ── Share dialog ─────────────────────────────────────────────────────────────
+
+let shareItem = null;
+let shareKeyHandler = null;
+
+async function openShareDialog(item) {
+  shareItem = item;
+  const box = $("#share");
+  $("#share-sub").textContent = `Anyone with the link can view “${
+    item.type === "text" ? textTitle(item) : item.filename
+  }”.`;
+  box.classList.remove("hidden");
+  await renderShares();
+
+  $("#share-create-btn").onclick = async () => {
+    const hours = Number($("#share-expiry").value);
+    try {
+      const res = await api(`/api/items/${item.id}/share`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ hours }),
+      });
+      try {
+        await navigator.clipboard.writeText(res.url);
+        toast("Link created & copied");
+      } catch {
+        toast("Link created");
+      }
+      await renderShares();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  };
+  $("#share-close").onclick = closeShareDialog;
+  box.onclick = (e) => { if (e.target.id === "share") closeShareDialog(); };
+
+  shareKeyHandler = (e) => { if (e.key === "Escape") { e.stopPropagation(); closeShareDialog(); } };
+  document.addEventListener("keydown", shareKeyHandler, true);
+}
+
+function closeShareDialog() {
+  $("#share").classList.add("hidden");
+  shareItem = null;
+  if (shareKeyHandler) {
+    document.removeEventListener("keydown", shareKeyHandler, true);
+    shareKeyHandler = null;
+  }
+}
+
+async function renderShares() {
+  const list = $("#share-list");
+  list.innerHTML = "";
+  if (!shareItem) return;
+  let data;
+  try {
+    data = await api(`/api/items/${shareItem.id}/shares`);
+  } catch {
+    return;
+  }
+  if (!data.shares.length) {
+    list.append(el("div", { className: "muted share-empty", textContent: "No links yet — create one above." }));
+    return;
+  }
+  for (const s of data.shares) list.append(shareRow(s));
+}
+
+function shareRow(s) {
+  const input = el("input", { className: "share-url", readOnly: true, value: s.url });
+  input.addEventListener("focus", () => input.select());
+
+  const copy = el("button", { className: "btn btn--ghost", textContent: "Copy" });
+  copy.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(s.url);
+      toast("Link copied");
+    } catch {
+      input.focus();
+      toast("Press Ctrl/Cmd+C to copy");
+    }
+  };
+
+  const revoke = el("button", { className: "icon-btn", title: "Revoke link", textContent: "🗑" });
+  revoke.onclick = async () => {
+    try {
+      await api(`/api/shares/${s.token}`, { method: "DELETE" });
+      toast("Link revoked");
+      await renderShares();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  };
+
+  const exp = el("div", {
+    className: "share-exp muted",
+    textContent: s.expires_at ? `Expires ${when(s.expires_at)}` : "Never expires",
+  });
+  return el("div", { className: "share-row" }, el("div", { className: "share-row-top" }, input, copy, revoke), exp);
 }
 
 // The header label for a text note: its name, else the first line, else "Untitled".

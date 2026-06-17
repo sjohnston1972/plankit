@@ -28,3 +28,12 @@ CREATE TABLE IF NOT EXISTS items (
 -- Most reads are "give me everything in this folder, newest first".
 CREATE INDEX IF NOT EXISTS idx_items_folder
   ON items (folder_id, created_at DESC);
+
+-- Public share links. One row per link; deleting it revokes the link.
+CREATE TABLE IF NOT EXISTS shares (
+  token       TEXT PRIMARY KEY,
+  item_id     INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  expires_at  TEXT,            -- NULL = never expires
+  created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_shares_item ON shares (item_id);

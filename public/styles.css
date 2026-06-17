@@ -590,6 +590,35 @@ input, textarea { font: inherit; color: var(--text); }
 .confirm-card p { margin: 0 0 20px; }
 .confirm-actions { display: flex; gap: 10px; justify-content: flex-end; }
 
+/* Share dialog */
+.share-card { width: min(540px, 100%); }
+.share-create { display: flex; gap: 10px; margin-bottom: 16px; }
+.share-expiry {
+  flex: 1;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 9px 12px;
+  color: var(--text);
+  outline: none;
+}
+.share-expiry:focus { border-color: var(--accent); }
+.share-list { display: flex; flex-direction: column; gap: 10px; max-height: 280px; overflow: auto; margin-bottom: 18px; }
+.share-empty { font-size: 14px; }
+.share-row { background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
+.share-row-top { display: flex; gap: 8px; align-items: center; }
+.share-url {
+  flex: 1;
+  min-width: 0;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  color: var(--text);
+  font-size: 12.5px;
+}
+.share-exp { font-size: 12px; margin-top: 6px; }
+
 /* ── Trash view ────────────────────────────────────────────────────────── */
 .modal--trash .modal-composer { display: none; }
 .trash-list { display: flex; flex-direction: column; gap: 10px; }

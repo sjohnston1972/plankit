@@ -73,6 +73,51 @@ function slug(s: string): string {
   return s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "misc";
 }
 
+// A short, URL-safe random token for share links.
+function makeShareToken(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(18));
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+// Has an ISO-ish "YYYY-MM-DD HH:MM:SS" (UTC) timestamp passed?
+function isExpired(expiresAt: string | null): boolean {
+  if (!expiresAt) return false;
+  return new Date(expiresAt.replace(" ", "T") + "Z").getTime() < Date.now();
+}
+
+function escapeHtml(s: string): string {
+  return (s || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+// A minimal standalone page for a shared text note (no app assets needed).
+function sharedTextPage(title: string, body: string): string {
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${escapeHtml(title)} · plankit</title>
+<style>
+  :root{color-scheme:light dark}
+  body{margin:0;background:#f4f5fb;color:#1b1c24;font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;line-height:1.5}
+  main{max-width:820px;margin:0 auto;padding:40px 20px 80px}
+  .brand{display:inline-flex;align-items:center;gap:8px;font-weight:700;letter-spacing:-.02em;color:#6b5cf0}
+  .dot{width:11px;height:11px;border-radius:50%;background:#6b5cf0}
+  h1{font-size:24px;letter-spacing:-.02em;margin:18px 0 6px;word-break:break-word}
+  pre{white-space:pre-wrap;word-break:break-word;background:#fff;border:1px solid #e3e5ef;border-radius:14px;padding:20px;font-family:ui-monospace,"Cascadia Code",Menlo,Consolas,monospace;font-size:13px;line-height:1.6;box-shadow:0 14px 38px rgba(35,35,70,.08)}
+  footer{margin-top:24px;color:#6a6d7d;font-size:13px}
+  @media (prefers-color-scheme:dark){body{background:#0c0c0f;color:#e9e9ee}pre{background:#15151a;border-color:#26262f;box-shadow:none}.brand,.dot{color:#7c6cff}.dot{background:#7c6cff}footer{color:#8b8b97}}
+</style></head><body><main>
+<div class="brand"><span class="dot"></span>plankit</div>
+<h1>${escapeHtml(title)}</h1>
+<pre>${escapeHtml(body)}</pre>
+<footer>Shared via plankit</footer>
+</main></body></html>`;
+}
+
 // ── auth middleware: everything under /api needs a valid session ─────────────
 // ...except the login check itself and the "am I logged in?" probe.
 
@@ -358,6 +403,61 @@ app.delete("/api/trash", async (c) => {
   return c.json({ ok: true, purged: results.length });
 });
 
+// ── share links ──────────────────────────────────────────────────────────
+
+// Create a public share link for an item. Body: { hours } (0/absent = never).
+app.post("/api/items/:id/share", async (c) => {
+  const id = Number(c.req.param("id"));
+  if (!Number.isInteger(id)) return c.json({ error: "Bad id" }, 400);
+
+  const item = await c.env.DB.prepare("SELECT id FROM items WHERE id = ? AND deleted_at IS NULL")
+    .bind(id)
+    .first();
+  if (!item) return c.json({ error: "Not found" }, 404);
+
+  const { hours } = await c.req.json<{ hours?: number }>().catch(() => ({ hours: undefined }));
+  const h = Number(hours);
+  const token = makeShareToken();
+
+  if (Number.isFinite(h) && h > 0) {
+    await c.env.DB.prepare(
+      "INSERT INTO shares (token, item_id, expires_at) VALUES (?, ?, datetime('now', ?))"
+    )
+      .bind(token, id, `+${Math.round(h)} hours`)
+      .run();
+  } else {
+    await c.env.DB.prepare("INSERT INTO shares (token, item_id, expires_at) VALUES (?, ?, NULL)")
+      .bind(token, id)
+      .run();
+  }
+
+  const row = await c.env.DB.prepare("SELECT expires_at FROM shares WHERE token = ?")
+    .bind(token)
+    .first<{ expires_at: string | null }>();
+  const origin = new URL(c.req.url).origin;
+  return c.json({ token, url: `${origin}/s/${token}`, expires_at: row?.expires_at ?? null });
+});
+
+// List active share links for an item.
+app.get("/api/items/:id/shares", async (c) => {
+  const id = Number(c.req.param("id"));
+  if (!Number.isInteger(id)) return c.json({ error: "Bad id" }, 400);
+  const origin = new URL(c.req.url).origin;
+  const { results } = await c.env.DB.prepare(
+    "SELECT token, expires_at, created_at FROM shares WHERE item_id = ? ORDER BY created_at DESC"
+  )
+    .bind(id)
+    .all<{ token: string; expires_at: string | null; created_at: string }>();
+  const shares = results.map((s) => ({ ...s, url: `${origin}/s/${s.token}` }));
+  return c.json({ shares });
+});
+
+// Revoke a share link.
+app.delete("/api/shares/:token", async (c) => {
+  await c.env.DB.prepare("DELETE FROM shares WHERE token = ?").bind(c.req.param("token")).run();
+  return c.json({ ok: true });
+});
+
 // ── serving blobs out of R2 ─────────────────────────────────────────────────
 
 app.get("/api/files/:id", async (c) => {
@@ -396,6 +496,45 @@ app.get("/api/thumbs/:id", async (c) => {
     headers: {
       "Content-Type": obj.httpMetadata?.contentType || "image/jpeg",
       "Cache-Control": "private, max-age=86400",
+    },
+  });
+});
+
+// Public share endpoint — NOT under /api, so no login required.
+app.get("/s/:token", async (c) => {
+  const token = c.req.param("token");
+  const share = await c.env.DB.prepare("SELECT item_id, expires_at FROM shares WHERE token = ?")
+    .bind(token)
+    .first<{ item_id: number; expires_at: string | null }>();
+  if (!share) return c.text("This link is invalid or has been revoked.", 404);
+  if (isExpired(share.expires_at)) return c.text("This link has expired.", 410);
+
+  const item = await c.env.DB.prepare(
+    "SELECT type, title, text_content, file_key, filename, mime_type FROM items WHERE id = ? AND deleted_at IS NULL"
+  )
+    .bind(share.item_id)
+    .first<{
+      type: string;
+      title: string | null;
+      text_content: string | null;
+      file_key: string | null;
+      filename: string | null;
+      mime_type: string | null;
+    }>();
+  if (!item) return c.text("The shared item no longer exists.", 404);
+
+  if (item.type === "text") {
+    return c.html(sharedTextPage(item.title || "Shared note", item.text_content || ""));
+  }
+
+  const obj = item.file_key ? await c.env.BUCKET.get(item.file_key) : null;
+  if (!obj) return c.text("File not found.", 404);
+  const download = c.req.query("download") !== undefined;
+  return new Response(obj.body, {
+    headers: {
+      "Content-Type": item.mime_type || "application/octet-stream",
+      "Content-Disposition": `${download ? "attachment" : "inline"}; filename="${encodeURIComponent(item.filename || "file")}"`,
+      "Cache-Control": "private, max-age=300",
     },
   });
 });

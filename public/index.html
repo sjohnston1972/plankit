@@ -99,6 +99,25 @@
       </div>
     </div>
 
+    <!-- Share-link dialog -->
+    <div id="share" class="confirm hidden">
+      <div class="confirm-card share-card">
+        <h3>Share link</h3>
+        <p id="share-sub" class="muted"></p>
+        <div class="share-create">
+          <select id="share-expiry" class="share-expiry">
+            <option value="24">Expires in 1 day</option>
+            <option value="168" selected>Expires in 7 days</option>
+            <option value="720">Expires in 30 days</option>
+            <option value="0">Never expires</option>
+          </select>
+          <button id="share-create-btn" class="btn btn--accent">Create link</button>
+        </div>
+        <div id="share-list" class="share-list"></div>
+        <div class="confirm-actions"><button id="share-close" class="btn btn--ghost">Close</button></div>
+      </div>
+    </div>
+
     <!-- Toasts -->
     <div id="toasts" class="toasts"></div>
 
