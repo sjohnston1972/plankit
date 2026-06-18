@@ -4,8 +4,12 @@
 // a deploy when online, and a cached copy when offline). API calls, the public
 // share routes, and the share-target POST always go straight to the network.
 
-const CACHE = "plankit-v1";
-const SHELL = ["/", "/index.html", "/styles.css", "/app.js", "/icon-192.png", "/icon-512.png"];
+const CACHE = "plankit-v2";
+const SHELL = [
+  "/", "/index.html", "/styles.css", "/app.js", "/md.js",
+  "/vendor/highlight.min.js", "/vendor/highlight-theme.css",
+  "/icon-192.png", "/icon-512.png",
+];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

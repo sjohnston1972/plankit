@@ -731,3 +731,13 @@ input, textarea { font: inherit; color: var(--text); }
   .install-banner { flex-direction: column; align-items: stretch; }
   .install-actions .btn { flex: 1; }
 }
+
+/* highlight.js palette — light (default) */
+:root {
+  --hl-fg: #1b1c24; --hl-comment: #6a737d; --hl-keyword: #d73a49;
+  --hl-string: #032f62; --hl-number: #005cc5; --hl-title: #6f42c1; --hl-attr: #22863a;
+}
+:root[data-theme="dark"] {
+  --hl-fg: #e9e9ee; --hl-comment: #8b949e; --hl-keyword: #ff7b72;
+  --hl-string: #a5d6ff; --hl-number: #79c0ff; --hl-title: #d2a8ff; --hl-attr: #7ee787;
+}

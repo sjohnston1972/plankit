@@ -415,6 +415,13 @@ function downloadFolder(id) {
   a.remove();
 }
 
+function highlightWithin(root) {
+  if (!window.hljs) return;
+  root.querySelectorAll("pre code").forEach((block) => {
+    try { window.hljs.highlightElement(block); } catch {}
+  });
+}
+
 function renderItem(item) {
   const card = el("div", { className: "card" });
   const tools = el("div", { className: "card-tools" });
@@ -430,6 +437,7 @@ function renderItem(item) {
 
     const body = el("div", { className: "text-body" });
     body.appendChild(renderMarkdown(item.text_content || ""));
+    highlightWithin(body);
     const meta = el("div", { className: "meta" }, el("span", { className: "name", textContent: when(item.created_at) }));
 
     card.append(head, body, meta);
