@@ -98,25 +98,47 @@ function escapeHtml(s: string): string {
 
 // A minimal standalone page for a shared text note (no app assets needed).
 function sharedTextPage(title: string, body: string): string {
+  // Embed the raw note as a JSON string; escape "<" so it can't break out of
+  // the <script> context. Rendering happens client-side via the same md.js
+  // module the app uses, so there is no server-side Markdown/HTML injection.
+  const data = JSON.stringify(body).replace(/</g, "\\u003c");
   return `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escapeHtml(title)} · plank-it</title>
+<link rel="stylesheet" href="/vendor/highlight-theme.css">
 <style>
-  :root{color-scheme:light dark}
+  :root{color-scheme:light dark;--hl-fg:#1b1c24;--hl-comment:#6a737d;--hl-keyword:#d73a49;--hl-string:#032f62;--hl-number:#005cc5;--hl-title:#6f42c1;--hl-attr:#22863a}
   body{margin:0;background:#f4f5fb;color:#1b1c24;font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;line-height:1.5}
   main{max-width:820px;margin:0 auto;padding:40px 20px 80px}
   .brand{display:inline-flex;align-items:center;gap:8px;font-weight:700;letter-spacing:-.02em;color:#6b5cf0}
   .dot{width:11px;height:11px;border-radius:50%;background:#6b5cf0}
   h1{font-size:24px;letter-spacing:-.02em;margin:18px 0 6px;word-break:break-word}
-  pre{white-space:pre-wrap;word-break:break-word;background:#fff;border:1px solid #e3e5ef;border-radius:14px;padding:20px;font-family:ui-monospace,"Cascadia Code",Menlo,Consolas,monospace;font-size:13px;line-height:1.6;box-shadow:0 14px 38px rgba(35,35,70,.08)}
+  .body{background:#fff;border:1px solid #e3e5ef;border-radius:14px;padding:20px 24px;box-shadow:0 14px 38px rgba(35,35,70,.08);word-break:break-word}
+  .body p{margin:.5em 0;white-space:pre-wrap}.body pre{background:rgba(127,127,127,.12);padding:14px 16px;border-radius:12px;overflow-x:auto}
+  .body code{font-family:ui-monospace,"Cascadia Code",Menlo,Consolas,monospace;font-size:.9em}
+  .body pre code{font-size:.85em}.body a{color:#6b5cf0}
   footer{margin-top:24px;color:#6a6d7d;font-size:13px}
-  @media (prefers-color-scheme:dark){body{background:#0c0c0f;color:#e9e9ee}pre{background:#15151a;border-color:#26262f;box-shadow:none}.brand,.dot{color:#7c6cff}.dot{background:#7c6cff}footer{color:#8b8b97}}
+  @media (prefers-color-scheme:dark){
+    body{background:#0c0c0f;color:#e9e9ee}.brand,.dot{color:#7c6cff}.dot{background:#7c6cff}footer{color:#8b8b97}
+    .body{background:#15151a;border-color:#26262f;box-shadow:none}
+    :root{--hl-fg:#e9e9ee;--hl-comment:#8b949e;--hl-keyword:#ff7b72;--hl-string:#a5d6ff;--hl-number:#79c0ff;--hl-title:#d2a8ff;--hl-attr:#7ee787}
+  }
 </style></head><body><main>
 <div class="brand"><span class="dot"></span>plank-it</div>
 <h1>${escapeHtml(title)}</h1>
-<pre>${escapeHtml(body)}</pre>
+<div class="body" id="body"></div>
 <footer>Shared via plank-it</footer>
-</main></body></html>`;
+</main>
+<script id="raw" type="application/json">${data}</script>
+<script src="/vendor/highlight.min.js"></script>
+<script type="module">
+  import { renderMarkdown } from "/md.js";
+  const raw = JSON.parse(document.getElementById("raw").textContent);
+  const target = document.getElementById("body");
+  target.appendChild(renderMarkdown(raw));
+  if (window.hljs) target.querySelectorAll("pre code").forEach((b) => { try { window.hljs.highlightElement(b); } catch {} });
+</script>
+</body></html>`;
 }
 
 // ── auth middleware: everything under /api needs a valid session ─────────────
