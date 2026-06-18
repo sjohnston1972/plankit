@@ -24,6 +24,10 @@ const FILE_ICONS = {
 // `trash` is true when the modal is showing the trash view.
 let state = { openFolderId: null, openFolderName: null, trash: false };
 
+// Images in the currently rendered view (folder or search results), in display
+// order — used so clicking one opens the lightbox as a navigable gallery.
+let currentImages = [];
+
 // ── API helpers ──────────────────────────────────────────────────────────────
 
 async function api(path, opts = {}) {
@@ -402,6 +406,7 @@ async function loadFolder(id) {
     return;
   }
 
+  currentImages = data.items.filter((i) => i.type === "file" && (i.mime_type || "").startsWith("image/"));
   const grid = el("div", { className: "grid-items" });
   for (const item of data.items) grid.append(renderItem(item));
   body.append(grid);
@@ -462,7 +467,10 @@ function renderItem(item) {
       // (e.g. images added via the phone share sheet have no thumbnail).
       const src = item.thumb_key ? `/api/thumbs/${item.id}` : `/api/files/${item.id}`;
       const img = el("img", { className: "thumb", src, alt: item.filename, loading: "lazy" });
-      img.addEventListener("click", () => openImage(item));
+      img.addEventListener("click", () => {
+        const idx = currentImages.findIndex((x) => x.id === item.id);
+        openImageGallery(currentImages.length ? currentImages : [item], idx < 0 ? 0 : idx);
+      });
       card.append(img);
     } else {
       const face = el("div", { className: "file-face", textContent: iconFor(item.filename) });
@@ -913,6 +921,8 @@ function closeOverlay() {
   lb.setAttribute("aria-hidden", "true");
   lbStage.innerHTML = "";
   lbCounter.textContent = "";
+  galleryItems = [];
+  galleryIndex = -1;
 }
 function showNav(show) {
   $("#lb-prev").style.display = show ? "" : "none";
@@ -932,16 +942,50 @@ function openPdf(item) {
 function openAudio(item) {
   openPreview(el("audio", { className: "lb-audio", controls: true, src: `/api/files/${item.id}` }));
 }
-// Temporary single-image opener; replaced by the gallery version in Task 5.
+let galleryItems = [];
+let galleryIndex = -1;
+let touchStartX = null;
+
+function renderGalleryImage() {
+  const item = galleryItems[galleryIndex];
+  if (!item) return;
+  lbStage.innerHTML = "";
+  lbStage.appendChild(el("img", { className: "lb-img", src: `/api/files/${item.id}`, alt: item.filename }));
+  lbCounter.textContent = galleryItems.length > 1 ? `${galleryIndex + 1} / ${galleryItems.length}` : "";
+  showNav(galleryItems.length > 1);
+}
+function galleryStep(delta) {
+  if (galleryItems.length < 2) return;
+  galleryIndex = (galleryIndex + delta + galleryItems.length) % galleryItems.length;
+  renderGalleryImage();
+}
+function openImageGallery(images, index) {
+  galleryItems = images;
+  galleryIndex = index;
+  openOverlay();
+  renderGalleryImage();
+}
+// Open a single image (used when there is no surrounding list).
 function openImage(item) {
-  openPreview(el("img", { className: "lb-img", src: `/api/files/${item.id}`, alt: item.filename }));
+  openImageGallery([item], 0);
 }
 
 $("#lb-close").addEventListener("click", closeOverlay);
+$("#lb-prev").addEventListener("click", (e) => { e.stopPropagation(); galleryStep(-1); });
+$("#lb-next").addEventListener("click", (e) => { e.stopPropagation(); galleryStep(1); });
 lb.addEventListener("click", (e) => { if (e.target === lb) closeOverlay(); }); // backdrop only
+lbStage.addEventListener("touchstart", (e) => { touchStartX = e.changedTouches[0].clientX; }, { passive: true });
+lbStage.addEventListener("touchend", (e) => {
+  if (touchStartX === null) return;
+  const dx = e.changedTouches[0].clientX - touchStartX;
+  touchStartX = null;
+  if (Math.abs(dx) > 40) galleryStep(dx < 0 ? 1 : -1);
+});
 document.addEventListener("keydown", (e) => {
   if (lb.classList.contains("hidden")) return;
   if (e.key === "Escape") closeOverlay();
+  else if (e.key === "ArrowLeft") galleryStep(-1);
+  else if (e.key === "ArrowRight") galleryStep(1);
 });
 
 // ── Little formatters ─────────────────────────────────────────────────────────
