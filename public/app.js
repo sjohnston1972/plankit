@@ -5,6 +5,8 @@
 // folder. Everything talks to the /api/* endpoints; auth is a cookie the
 // browser sends automatically, so we just watch for 401s.
 
+import { renderMarkdown } from "/md.js";
+
 const $ = (sel) => document.querySelector(sel);
 const el = (tag, props = {}, ...kids) => {
   const node = Object.assign(document.createElement(tag), props);
@@ -426,7 +428,8 @@ function renderItem(item) {
     const head = el("div", { className: "text-head" }, caret, titleEl);
     head.addEventListener("click", () => card.classList.toggle("collapsed"));
 
-    const body = el("div", { className: "text-body", textContent: item.text_content });
+    const body = el("div", { className: "text-body" });
+    body.appendChild(renderMarkdown(item.text_content || ""));
     const meta = el("div", { className: "meta" }, el("span", { className: "name", textContent: when(item.created_at) }));
 
     card.append(head, body, meta);
