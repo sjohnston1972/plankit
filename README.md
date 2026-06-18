@@ -20,10 +20,13 @@ hosted entirely on Cloudflare.
 - **Folders** — created on the fly: drop content into a folder name that doesn't exist
   and it's made for you. Rename or delete them anytime.
 - **Text notes** — paste or type anything. Each note can be **named**, **edited**, and
-  **collapsed**; long notes (keys, snippets) render full-width in monospace.
+  **collapsed**, and renders as **Markdown** (headings, lists, links, quotes) with
+  **syntax-highlighted** fenced code blocks. Editing shows the raw source; plain notes
+  (keys, snippets) just render as clean text.
 - **Files** — drag-and-drop anywhere, paste an image from the clipboard, or upload.
-  Image **thumbnails are generated in your browser** before upload. Click an image for
-  a lightbox; other files download.
+  Image **thumbnails are generated in your browser** before upload. Click an image to open
+  a **gallery lightbox** — arrow (or swipe) through every image in the folder. **PDFs and
+  audio preview inline**; other files download.
 - **Search** — one box searches note names, note text, and filenames across every folder.
 - **Share links** — create a **private, expiring, revocable** link to any item that
   anyone can open *without logging in* (text → a clean read-only page, files → streamed).
@@ -210,11 +213,22 @@ plankit/
 │   ├── index.html
 │   ├── styles.css
 │   ├── app.js
+│   ├── md.js               # dependency-free Markdown parser/renderer (shared by app + share pages)
+│   ├── vendor/             # highlight.min.js + highlight-theme.css (vendored, not npm)
 │   ├── manifest.webmanifest, sw.js, icon-192.png, icon-512.png   # PWA
-└── scripts/
-    ├── setup-secrets.mjs   # one-time password + secret generator
-    └── make-icons.mjs      # generates the PWA icons
+├── scripts/
+│   ├── setup-secrets.mjs   # one-time password + secret generator
+│   └── make-icons.mjs      # generates the PWA icons
+└── test/
+    └── md.test.mjs         # unit tests for the Markdown parser (run with `npm test`)
 ```
+
+> **Markdown safety.** Notes render to the page by *building DOM nodes* (never `innerHTML`
+> of your text), and link URLs pass an allowlist (`http`/`https`/`mailto` only). So even
+> though shared notes render on a public page, there is no HTML-injection (XSS) surface.
+> The same `md.js` runs in the app and on share pages, so they always look identical.
+> Syntax highlighting uses **highlight.js**, vendored locally (not a CDN) so it works
+> offline — the only third-party code in the project.
 
 ---
 
