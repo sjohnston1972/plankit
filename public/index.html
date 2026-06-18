@@ -98,8 +98,14 @@
     <!-- Drag-and-drop overlay -->
     <div id="drop-overlay" class="drop-overlay hidden"><div>Drop to upload</div></div>
 
-    <!-- Image lightbox -->
-    <div id="lightbox" class="lightbox hidden"><img id="lightbox-img" alt="" /></div>
+    <!-- Preview overlay (images, PDF, audio) -->
+    <div id="lightbox" class="lightbox hidden" aria-hidden="true">
+      <button class="lb-close" id="lb-close" aria-label="Close">✕</button>
+      <button class="lb-nav lb-prev" id="lb-prev" aria-label="Previous">‹</button>
+      <div class="lb-stage" id="lb-stage"></div>
+      <button class="lb-nav lb-next" id="lb-next" aria-label="Next">›</button>
+      <div class="lb-counter" id="lb-counter"></div>
+    </div>
 
     <!-- Styled confirmation dialog -->
     <div id="confirm" class="confirm hidden">

@@ -462,11 +462,14 @@ function renderItem(item) {
       // (e.g. images added via the phone share sheet have no thumbnail).
       const src = item.thumb_key ? `/api/thumbs/${item.id}` : `/api/files/${item.id}`;
       const img = el("img", { className: "thumb", src, alt: item.filename, loading: "lazy" });
-      img.addEventListener("click", () => openLightbox(`/api/files/${item.id}`));
+      img.addEventListener("click", () => openImage(item));
       card.append(img);
     } else {
       const face = el("div", { className: "file-face", textContent: iconFor(item.filename) });
-      face.addEventListener("click", () => downloadFile(item.id));
+      const mime = item.mime_type || "";
+      if (mime === "application/pdf") face.addEventListener("click", () => openPdf(item));
+      else if (mime.startsWith("audio/")) face.addEventListener("click", () => openAudio(item));
+      else face.addEventListener("click", () => downloadFile(item.id));
       card.append(face);
     }
     card.append(
@@ -896,15 +899,49 @@ window.addEventListener("paste", (e) => {
   }
 });
 
-// ── Lightbox ─────────────────────────────────────────────────────────────────
+// ── Preview overlay (images, PDF, audio) ─────────────────────────────────────
+const lb = $("#lightbox");
+const lbStage = $("#lb-stage");
+const lbCounter = $("#lb-counter");
 
-function openLightbox(src) {
-  $("#lightbox-img").src = src;
-  $("#lightbox").classList.remove("hidden");
+function openOverlay() {
+  lb.classList.remove("hidden");
+  lb.setAttribute("aria-hidden", "false");
 }
-$("#lightbox").addEventListener("click", () => {
-  $("#lightbox").classList.add("hidden");
-  $("#lightbox-img").src = "";
+function closeOverlay() {
+  lb.classList.add("hidden");
+  lb.setAttribute("aria-hidden", "true");
+  lbStage.innerHTML = "";
+  lbCounter.textContent = "";
+}
+function showNav(show) {
+  $("#lb-prev").style.display = show ? "" : "none";
+  $("#lb-next").style.display = show ? "" : "none";
+}
+// Show a single arbitrary node (PDF/audio); no gallery.
+function openPreview(node) {
+  lbStage.innerHTML = "";
+  showNav(false);
+  lbCounter.textContent = "";
+  lbStage.appendChild(node);
+  openOverlay();
+}
+function openPdf(item) {
+  openPreview(el("iframe", { className: "lb-frame", src: `/api/files/${item.id}` }));
+}
+function openAudio(item) {
+  openPreview(el("audio", { className: "lb-audio", controls: true, src: `/api/files/${item.id}` }));
+}
+// Temporary single-image opener; replaced by the gallery version in Task 5.
+function openImage(item) {
+  openPreview(el("img", { className: "lb-img", src: `/api/files/${item.id}`, alt: item.filename }));
+}
+
+$("#lb-close").addEventListener("click", closeOverlay);
+lb.addEventListener("click", (e) => { if (e.target === lb) closeOverlay(); }); // backdrop only
+document.addEventListener("keydown", (e) => {
+  if (lb.classList.contains("hidden")) return;
+  if (e.key === "Escape") closeOverlay();
 });
 
 // ── Little formatters ─────────────────────────────────────────────────────────
