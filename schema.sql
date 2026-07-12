@@ -21,9 +21,13 @@ CREATE TABLE IF NOT EXISTS items (
   filename      TEXT,            -- original filename, when type = 'file'
   mime_type     TEXT,
   size_bytes    INTEGER,
+  content_text  TEXT,            -- extracted text of small text-based files, for search
   created_at    TEXT NOT NULL DEFAULT (datetime('now')),
   deleted_at    TEXT             -- set when moved to trash; NULL = live
 );
+
+-- If upgrading an existing database, add the column once:
+--   ALTER TABLE items ADD COLUMN content_text TEXT;
 
 -- Most reads are "give me everything in this folder, newest first".
 CREATE INDEX IF NOT EXISTS idx_items_folder

@@ -19,6 +19,11 @@ import {
   SESSION_COOKIE,
 } from "./auth";
 
+// Cloudflare's rate-limit binding (its type isn't in older workers-types).
+interface RateLimiter {
+  limit(opts: { key: string }): Promise<{ success: boolean }>;
+}
+
 type Bindings = {
   DB: D1Database;
   BUCKET: R2Bucket;
@@ -26,7 +31,13 @@ type Bindings = {
   AUTH_PASSWORD_HASH: string;
   SESSION_SECRET: string;
   MAX_UPLOAD_BYTES: string;
+  // Optional: a Cloudflare rate-limit binding that throttles login attempts.
+  // Absent locally / if not configured — the code degrades gracefully.
+  LOGIN_RATE_LIMIT?: RateLimiter;
 };
+
+// Trashed items older than this are purged automatically by the daily cron.
+const TRASH_TTL_DAYS = 30;
 
 const app = new Hono<{ Bindings: Bindings }>();
 
@@ -72,6 +83,88 @@ async function deleteBlob(bucket: R2Bucket, key: string | null | undefined): Pro
 // A slug-safe version of a folder name for use inside R2 keys.
 function slug(s: string): string {
   return s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "misc";
+}
+
+// ── serving R2 blobs safely ──────────────────────────────────────────────────
+// Uploaded files live on the *same origin* as the app, and share links are the
+// one route strangers open. If we served an .html or .svg "inline", its script
+// would run on our origin with the user's session. So: only a known-safe set of
+// types is shown inline; everything else is forced to download.
+
+function isInlineSafe(mime: string): boolean {
+  const m = (mime || "").toLowerCase().split(";")[0].trim();
+  if (m === "application/pdf" || m === "text/plain") return true;
+  if (m.startsWith("audio/") || m.startsWith("video/")) return true;
+  // Raster images only — NOT image/svg+xml (SVG can carry scripts).
+  return /^image\/(png|jpe?g|gif|webp|avif|bmp)$/.test(m);
+}
+
+// RFC 6266 Content-Disposition with both an ASCII fallback and a UTF-8 form,
+// so non-ASCII filenames survive and we don't leak percent-encoding into the
+// visible name (the old `filename="${encodeURIComponent(name)}"` did).
+function contentDisposition(type: "inline" | "attachment", filename: string): string {
+  const name = filename || "file";
+  const ascii = name.replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_");
+  return `${type}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name)}`;
+}
+
+// Build a hardened Response for an R2 blob body.
+function serveBlob(
+  body: ReadableStream | null,
+  opts: { mime: string; filename: string; download: boolean; cacheControl: string }
+): Response {
+  const mime = opts.mime || "application/octet-stream";
+  const inline = !opts.download && isInlineSafe(mime);
+  const headers: Record<string, string> = {
+    "Content-Type": mime,
+    "X-Content-Type-Options": "nosniff", // don't let the browser sniff a safer type into html
+    "Content-Disposition": contentDisposition(inline ? "inline" : "attachment", opts.filename),
+    "Cache-Control": opts.cacheControl,
+  };
+  // Anything we hand back as a download gets an extra belt: even if a browser
+  // ignored the disposition, the sandbox neuters scripts/plugins.
+  if (!inline) headers["Content-Security-Policy"] = "sandbox";
+  return new Response(body, { headers });
+}
+
+// ── indexing text-based files for search ─────────────────────────────────────
+// We can't run a PDF/Office parser without a dependency (against the project's
+// minimal-deps rule), but plain-text-ish files are free: read them, stash the
+// text on the row so search hits their contents too. Bounded so a giant log
+// can't bloat a D1 row.
+
+const TEXT_INDEX_MAX_BYTES = 512 * 1024;
+const TEXT_INDEX_MAX_CHARS = 100_000;
+const TEXT_EXTS = new Set([
+  "txt", "md", "markdown", "csv", "tsv", "json", "log", "xml", "yaml", "yml",
+  "ini", "toml", "html", "htm", "css", "js", "ts", "py", "sh", "sql",
+]);
+
+function isTextIndexable(mime: string, filename: string): boolean {
+  const m = (mime || "").toLowerCase().split(";")[0].trim();
+  if (m.startsWith("text/")) return true;
+  if (["application/json", "application/xml", "application/csv", "application/x-yaml"].includes(m)) return true;
+  const ext = (filename || "").toLowerCase().split(".").pop() || "";
+  return TEXT_EXTS.has(ext);
+}
+
+// Returns the body to store in R2, plus (for small text files) searchable text.
+// Reading the bytes once and handing R2 the buffer avoids consuming the stream
+// twice.
+async function readForIndex(
+  file: File
+): Promise<{ body: ReadableStream | ArrayBuffer; text: string | null }> {
+  if (isTextIndexable(file.type, file.name || "") && file.size <= TEXT_INDEX_MAX_BYTES) {
+    const buf = await file.arrayBuffer();
+    let text: string | null = null;
+    try {
+      text = new TextDecoder().decode(buf).slice(0, TEXT_INDEX_MAX_CHARS);
+    } catch {
+      /* not decodable as text — skip indexing */
+    }
+    return { body: buf, text };
+  }
+  return { body: file.stream(), text: null };
 }
 
 // A short, URL-safe random token for share links.
@@ -159,6 +252,16 @@ app.use("/api/*", async (c, next) => {
 // ── auth routes ──────────────────────────────────────────────────────────────
 
 app.post("/api/login", async (c) => {
+  // Throttle brute-force guessing (per client IP), if the binding is configured.
+  if (c.env.LOGIN_RATE_LIMIT) {
+    const ip = c.req.header("cf-connecting-ip") || "unknown";
+    const { success } = await c.env.LOGIN_RATE_LIMIT.limit({ key: ip });
+    if (!success) {
+      c.header("Cache-Control", "no-store");
+      return c.json({ error: "Too many attempts. Wait a minute and try again." }, 429);
+    }
+  }
+
   const { password } = await c.req.json<{ password?: string }>().catch(() => ({ password: undefined }));
   if (!password || typeof password !== "string") {
     return c.json({ error: "Password required" }, 400);
@@ -168,6 +271,7 @@ app.post("/api/login", async (c) => {
 
   const token = await createSessionToken(c.env.SESSION_SECRET, now());
   c.header("Set-Cookie", sessionCookieHeader(token));
+  c.header("Cache-Control", "no-store");
   return c.json({ ok: true });
 });
 
@@ -180,6 +284,7 @@ app.post("/api/logout", (c) => {
 app.get("/api/me", async (c) => {
   const token = getCookie(c, SESSION_COOKIE);
   const authed = !!token && (await verifySessionToken(c.env.SESSION_SECRET, token, now()));
+  c.header("Cache-Control", "no-store");
   return c.json({ authenticated: authed });
 });
 
@@ -255,7 +360,8 @@ app.get("/api/search", async (c) => {
      WHERE i.deleted_at IS NULL
        AND ( i.title LIKE ?1 ESCAPE '\\'
           OR i.text_content LIKE ?1 ESCAPE '\\'
-          OR i.filename LIKE ?1 ESCAPE '\\' )
+          OR i.filename LIKE ?1 ESCAPE '\\'
+          OR i.content_text LIKE ?1 ESCAPE '\\' )
      ORDER BY i.created_at DESC
      LIMIT 100`
   )
@@ -273,13 +379,22 @@ app.get("/api/folders/:id/items", async (c) => {
     .first();
   if (!folder) return c.json({ error: "Folder not found" }, 404);
 
+  // Paginated: load a page at a time so big folders stay light. We fetch one
+  // extra row to know whether there's more without a second COUNT query.
+  const limit = Math.min(Math.max(Number(c.req.query("limit")) || 60, 1), 200);
+  const offset = Math.max(Number(c.req.query("offset")) || 0, 0);
+
   const { results } = await c.env.DB.prepare(
     `SELECT id, type, title, text_content, filename, mime_type, size_bytes, thumb_key, created_at
-     FROM items WHERE folder_id = ? AND deleted_at IS NULL ORDER BY created_at DESC, id DESC`
+     FROM items WHERE folder_id = ? AND deleted_at IS NULL
+     ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`
   )
-    .bind(id)
+    .bind(id, limit + 1, offset)
     .all();
-  return c.json({ folder, items: results });
+
+  const hasMore = results.length > limit;
+  const items = hasMore ? results.slice(0, limit) : results;
+  return c.json({ folder, items, offset, limit, hasMore });
 });
 
 // Download every file in a folder as a single .zip (streamed from R2).
@@ -357,14 +472,15 @@ app.post("/api/share-target", async (c) => {
     const fileId = crypto.randomUUID();
     const safeName = entry.name || "shared-file";
     const fileKey = `${slug(f.name)}/${fileId}-${safeName}`;
-    await c.env.BUCKET.put(fileKey, entry.stream(), {
+    const { body, text } = await readForIndex(entry);
+    await c.env.BUCKET.put(fileKey, body, {
       httpMetadata: { contentType: entry.type || "application/octet-stream" },
     });
     await c.env.DB.prepare(
-      `INSERT INTO items (folder_id, type, file_key, filename, mime_type, size_bytes)
-       VALUES (?, 'file', ?, ?, ?, ?)`
+      `INSERT INTO items (folder_id, type, file_key, filename, mime_type, size_bytes, content_text)
+       VALUES (?, 'file', ?, ?, ?, ?, ?)`
     )
-      .bind(f.id, fileKey, safeName, entry.type || "application/octet-stream", entry.size)
+      .bind(f.id, fileKey, safeName, entry.type || "application/octet-stream", entry.size, text)
       .run();
   }
 
@@ -391,7 +507,8 @@ app.post("/api/items/file", async (c) => {
   const safeName = file.name || "file";
   const fileKey = `${slug(f.name)}/${id}-${safeName}`;
 
-  await c.env.BUCKET.put(fileKey, file.stream(), {
+  const { body, text } = await readForIndex(file);
+  await c.env.BUCKET.put(fileKey, body, {
     httpMetadata: { contentType: file.type || "application/octet-stream" },
   });
 
@@ -404,13 +521,46 @@ app.post("/api/items/file", async (c) => {
   }
 
   const res = await c.env.DB.prepare(
-    `INSERT INTO items (folder_id, type, file_key, thumb_key, filename, mime_type, size_bytes)
-     VALUES (?, 'file', ?, ?, ?, ?, ?)`
+    `INSERT INTO items (folder_id, type, file_key, thumb_key, filename, mime_type, size_bytes, content_text)
+     VALUES (?, 'file', ?, ?, ?, ?, ?, ?)`
   )
-    .bind(f.id, fileKey, thumbKey, safeName, file.type || "application/octet-stream", file.size)
+    .bind(f.id, fileKey, thumbKey, safeName, file.type || "application/octet-stream", file.size, text)
     .run();
 
   return c.json({ ok: true, id: res.meta.last_row_id, folder: f });
+});
+
+// Bulk-move items into a folder (created on the fly if needed). The blobs keep
+// their existing R2 keys — like folder rename, nothing physically moves.
+app.post("/api/items/move", async (c) => {
+  const { ids, folder } = await c.req
+    .json<{ ids?: number[]; folder?: string }>()
+    .catch(() => ({ ids: undefined, folder: undefined }));
+  const list = Array.isArray(ids) ? ids.filter((n) => Number.isInteger(n)) : [];
+  if (!list.length) return c.json({ error: "No items selected" }, 400);
+  if (!folder || !folder.trim()) return c.json({ error: "Folder required" }, 400);
+
+  const f = await getOrCreateFolder(c.env.DB, folder);
+  const placeholders = list.map(() => "?").join(",");
+  await c.env.DB.prepare(`UPDATE items SET folder_id = ? WHERE id IN (${placeholders})`)
+    .bind(f.id, ...list)
+    .run();
+  return c.json({ ok: true, folder: f, moved: list.length });
+});
+
+// Bulk soft-delete (move to trash).
+app.post("/api/items/bulk-delete", async (c) => {
+  const { ids } = await c.req.json<{ ids?: number[] }>().catch(() => ({ ids: undefined }));
+  const list = Array.isArray(ids) ? ids.filter((n) => Number.isInteger(n)) : [];
+  if (!list.length) return c.json({ error: "No items selected" }, 400);
+
+  const placeholders = list.map(() => "?").join(",");
+  await c.env.DB.prepare(
+    `UPDATE items SET deleted_at = datetime('now') WHERE id IN (${placeholders})`
+  )
+    .bind(...list)
+    .run();
+  return c.json({ ok: true, count: list.length });
 });
 
 // Edit an item's name (title) and/or, for text notes, its content.
@@ -557,6 +707,7 @@ app.delete("/api/shares/:token", async (c) => {
 
 app.get("/api/files/:id", async (c) => {
   const id = Number(c.req.param("id"));
+  if (!Number.isInteger(id)) return c.json({ error: "Bad id" }, 400);
   const row = await c.env.DB.prepare(
     "SELECT file_key, filename, mime_type FROM items WHERE id = ? AND type = 'file'"
   )
@@ -567,19 +718,17 @@ app.get("/api/files/:id", async (c) => {
   const obj = await c.env.BUCKET.get(row.file_key);
   if (!obj) return c.json({ error: "Not found" }, 404);
 
-  const download = c.req.query("download") !== undefined;
-  const disposition = download ? "attachment" : "inline";
-  return new Response(obj.body, {
-    headers: {
-      "Content-Type": row.mime_type || "application/octet-stream",
-      "Content-Disposition": `${disposition}; filename="${encodeURIComponent(row.filename)}"`,
-      "Cache-Control": "private, max-age=3600",
-    },
+  return serveBlob(obj.body, {
+    mime: row.mime_type,
+    filename: row.filename,
+    download: c.req.query("download") !== undefined,
+    cacheControl: "private, max-age=3600",
   });
 });
 
 app.get("/api/thumbs/:id", async (c) => {
   const id = Number(c.req.param("id"));
+  if (!Number.isInteger(id)) return c.json({ error: "Bad id" }, 400);
   const row = await c.env.DB.prepare("SELECT thumb_key FROM items WHERE id = ?")
     .bind(id)
     .first<{ thumb_key: string | null }>();
@@ -590,6 +739,7 @@ app.get("/api/thumbs/:id", async (c) => {
   return new Response(obj.body, {
     headers: {
       "Content-Type": obj.httpMetadata?.contentType || "image/jpeg",
+      "X-Content-Type-Options": "nosniff",
       "Cache-Control": "private, max-age=86400",
     },
   });
@@ -624,13 +774,11 @@ app.get("/s/:token", async (c) => {
 
   const obj = item.file_key ? await c.env.BUCKET.get(item.file_key) : null;
   if (!obj) return c.text("File not found.", 404);
-  const download = c.req.query("download") !== undefined;
-  return new Response(obj.body, {
-    headers: {
-      "Content-Type": item.mime_type || "application/octet-stream",
-      "Content-Disposition": `${download ? "attachment" : "inline"}; filename="${encodeURIComponent(item.filename || "file")}"`,
-      "Cache-Control": "private, max-age=300",
-    },
+  return serveBlob(obj.body, {
+    mime: item.mime_type || "application/octet-stream",
+    filename: item.filename || "file",
+    download: c.req.query("download") !== undefined,
+    cacheControl: "private, max-age=300",
   });
 });
 
@@ -638,4 +786,34 @@ app.get("/s/:token", async (c) => {
 // binding serves the file if it exists, or index.html (SPA fallback) if not.
 app.all("*", (c) => c.env.ASSETS.fetch(c.req.raw));
 
-export default app;
+// ── scheduled cleanup (daily cron) ───────────────────────────────────────────
+// Housekeeping so old rows/blobs don't pile up:
+//   • expired share links are dropped
+//   • items sitting in the trash for > TRASH_TTL_DAYS are purged (rows + blobs)
+async function runCleanup(env: Bindings): Promise<{ shares: number; items: number }> {
+  const expiredShares = await env.DB.prepare(
+    "DELETE FROM shares WHERE expires_at IS NOT NULL AND expires_at < datetime('now')"
+  ).run();
+
+  const { results } = await env.DB.prepare(
+    `SELECT id, file_key, thumb_key FROM items
+     WHERE deleted_at IS NOT NULL AND deleted_at < datetime('now', ?)`
+  )
+    .bind(`-${TRASH_TTL_DAYS} days`)
+    .all<{ id: number; file_key: string | null; thumb_key: string | null }>();
+
+  for (const row of results) {
+    await deleteBlob(env.BUCKET, row.file_key);
+    await deleteBlob(env.BUCKET, row.thumb_key);
+    await env.DB.prepare("DELETE FROM items WHERE id = ?").bind(row.id).run();
+  }
+
+  return { shares: expiredShares.meta.changes ?? 0, items: results.length };
+}
+
+export default {
+  fetch: app.fetch,
+  async scheduled(_event: ScheduledEvent, env: Bindings, ctx: ExecutionContext) {
+    ctx.waitUntil(runCleanup(env));
+  },
+};

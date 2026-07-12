@@ -54,6 +54,27 @@
     "MAX_UPLOAD_BYTES": "26214400"
   },
 
+  // Daily housekeeping (03:17 UTC): purge expired share links and items that
+  // have sat in the trash for more than 30 days. Runs the Worker's scheduled()
+  // handler (see src/index.ts).
+  "triggers": {
+    "crons": ["17 3 * * *"]
+  },
+
+  // Rate-limit login attempts (per client IP): at most 10 tries per 60s. This
+  // is a Cloudflare-native binding; the Worker degrades gracefully if it's
+  // absent, so local dev needs no extra setup.
+  "unsafe": {
+    "bindings": [
+      {
+        "name": "LOGIN_RATE_LIMIT",
+        "type": "ratelimit",
+        "namespace_id": "1001",
+        "simple": { "limit": 10, "period": 60 }
+      }
+    ]
+  },
+
   "observability": {
     "enabled": true
   }
