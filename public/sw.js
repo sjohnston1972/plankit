@@ -4,7 +4,7 @@
 // a deploy when online, and a cached copy when offline). API calls, the public
 // share routes, and the share-target POST always go straight to the network.
 
-const CACHE = "plankit-v2";
+const CACHE = "plankit-v3";
 const SHELL = [
   "/", "/index.html", "/styles.css", "/app.js", "/md.js",
   "/vendor/highlight.min.js", "/vendor/highlight-theme.css",

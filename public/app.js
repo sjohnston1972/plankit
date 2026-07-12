@@ -22,11 +22,23 @@ const FILE_ICONS = {
 
 // When a folder modal is open, openFolderId/Name are set; otherwise null (home).
 // `trash` is true when the modal is showing the trash view.
-let state = { openFolderId: null, openFolderName: null, trash: false };
+// `selecting` is true when the folder view is in multi-select mode.
+let state = { openFolderId: null, openFolderName: null, trash: false, selecting: false };
 
 // Images in the currently rendered view (folder or search results), in display
 // order — used so clicking one opens the lightbox as a navigable gallery.
 let currentImages = [];
+
+// Folder view paging + selection. `folderView` holds live DOM refs so extra
+// pages can be appended without re-rendering; `folderItems` is everything
+// loaded so far; `selected` is the set of chosen item ids in select mode.
+let folderView = null;
+let folderItems = [];
+let folderOffset = 0;
+let folderHasMore = false;
+let loadingMore = false;
+const selected = new Set();
+const PAGE_SIZE = 60;
 
 // ── API helpers ──────────────────────────────────────────────────────────────
 
@@ -162,8 +174,10 @@ document.addEventListener("keydown", (e) => {
     e.key === "Escape" &&
     !$("#folder-modal").classList.contains("hidden") &&
     $("#confirm").classList.contains("hidden")
-  )
-    closeFolder();
+  ) {
+    if (state.selecting) toggleSelectMode(false); // Esc exits select mode first
+    else closeFolder();
+  }
 });
 $("#trash-btn").addEventListener("click", openTrash);
 
@@ -193,6 +207,9 @@ async function openTrash() {
   state.openFolderId = null;
   state.openFolderName = null;
   state.trash = true;
+  state.selecting = false;
+  folderView = null;
+  $("#folder-modal").classList.remove("selecting");
   $("#folder-modal").classList.add("modal--trash");
   $("#modal-title").textContent = "Trash";
   $("#modal-body").innerHTML = "";
@@ -202,10 +219,13 @@ async function openTrash() {
 
 function closeFolder() {
   $("#folder-modal").classList.add("hidden");
-  $("#folder-modal").classList.remove("modal--trash");
+  $("#folder-modal").classList.remove("modal--trash", "selecting");
   state.openFolderId = null;
   state.openFolderName = null;
   state.trash = false;
+  state.selecting = false;
+  selected.clear();
+  folderView = null;
   $("#search").value = "";
   loadHome(); // refresh folder grid (counts may have changed)
 }
@@ -381,35 +401,242 @@ function renderResult(item) {
 async function loadFolder(id) {
   const body = $("#modal-body");
   body.innerHTML = "";
+  folderItems = [];
+  folderOffset = 0;
+  folderHasMore = false;
+  loadingMore = false;
+  selected.clear();
+  state.selecting = false;
+  $("#folder-modal").classList.remove("selecting");
+
+  const h2 = el("h2", { textContent: "…" });
+  const selectBtn = el("button", { className: "btn btn--ghost", textContent: "Select" });
+  selectBtn.addEventListener("click", toggleSelectMode);
+  const dl = el("button", { className: "btn btn--ghost hidden", textContent: "Download files" });
+  dl.addEventListener("click", () => downloadFolder(id));
+  const header = el("div", { className: "section-title" }, h2, el("div", { className: "section-actions" }, selectBtn, dl));
+
+  const bar = buildSelectionBar();
+  const grid = el("div", { className: "grid-items" });
+  const sentinel = el("div", { className: "load-sentinel" });
+  const empty = el("div", { className: "empty hidden", textContent: "Empty folder. Add text above or drop files here." });
+
+  body.append(header, bar, empty, grid, sentinel);
+  folderView = { id, grid, h2, dl, selectBtn, sentinel, empty, bar };
+
+  // In select mode a click anywhere on a card toggles its selection instead of
+  // opening it. Capture phase so it beats the card's own handlers.
+  grid.addEventListener("click", (e) => {
+    if (!state.selecting) return;
+    const card = e.target.closest(".card");
+    if (!card || !card._item) return;
+    e.stopPropagation();
+    e.preventDefault();
+    toggleItemSelect(card._item, card);
+  }, true);
+
+  await loadPage();
+  observeSentinel(sentinel);
+}
+
+// Fetch the next page of the open folder and append it to the grid.
+async function loadPage() {
+  if (loadingMore || !folderView) return;
+  loadingMore = true;
   let data;
   try {
-    data = await api(`/api/folders/${id}/items`);
+    data = await api(`/api/folders/${folderView.id}/items?offset=${folderOffset}&limit=${PAGE_SIZE}`);
   } catch {
+    loadingMore = false;
     return;
   }
+  folderOffset += data.items.length;
+  folderHasMore = data.hasMore;
+  folderItems.push(...data.items);
+  for (const item of data.items) folderView.grid.append(renderItem(item));
 
-  const title = el(
+  currentImages = folderItems.filter((i) => i.type === "file" && (i.mime_type || "").startsWith("image/"));
+  folderView.h2.textContent = `${folderItems.length}${folderHasMore ? "+" : ""} item${
+    folderItems.length === 1 ? "" : "s"
+  }`;
+  folderView.dl.classList.toggle("hidden", !folderItems.some((i) => i.type === "file"));
+  folderView.empty.classList.toggle("hidden", folderItems.length > 0);
+  if (!folderHasMore) folderView.sentinel.remove();
+  loadingMore = false;
+}
+
+// Load more pages automatically as the sentinel scrolls into view.
+function observeSentinel(sentinel) {
+  if (!("IntersectionObserver" in window)) return;
+  const io = new IntersectionObserver((entries) => {
+    if (entries[0].isIntersecting && folderHasMore && !loadingMore) loadPage();
+  }, { root: $("#modal-body"), rootMargin: "300px" });
+  io.observe(sentinel);
+}
+
+// ── Multi-select (bulk move / trash) ─────────────────────────────────────────
+
+function buildSelectionBar() {
+  const count = el("span", { className: "sel-count", textContent: "0 selected" });
+  const all = el("button", { className: "btn btn--ghost", textContent: "Select all" });
+  all.addEventListener("click", selectAllLoaded);
+  const move = el("button", { className: "btn btn--ghost", textContent: "Move…" });
+  move.addEventListener("click", moveSelected);
+  const del = el("button", { className: "btn btn--danger", textContent: "Trash" });
+  del.addEventListener("click", trashSelected);
+  const done = el("button", { className: "btn btn--ghost", textContent: "Done" });
+  done.addEventListener("click", () => toggleSelectMode(false));
+
+  const bar = el(
     "div",
-    { className: "section-title" },
-    el("h2", { textContent: `${data.items.length} item${data.items.length === 1 ? "" : "s"}` })
+    { className: "selection-bar hidden" },
+    count,
+    el("div", { className: "sel-actions" }, all, move, del, done)
   );
-  const fileCount = data.items.filter((i) => i.type === "file").length;
-  if (fileCount > 0) {
-    const dl = el("button", { className: "btn btn--ghost", textContent: `Download files (${fileCount})` });
-    dl.addEventListener("click", () => downloadFolder(id));
-    title.append(dl);
-  }
-  body.append(title);
+  bar._count = count;
+  bar._move = move;
+  bar._del = del;
+  return bar;
+}
 
-  if (!data.items.length) {
-    body.append(el("div", { className: "empty", textContent: "Empty folder. Add text above or drop files here." }));
-    return;
+function toggleSelectMode(force) {
+  const on = typeof force === "boolean" ? force : !state.selecting;
+  state.selecting = on;
+  $("#folder-modal").classList.toggle("selecting", on);
+  if (folderView) {
+    folderView.selectBtn.classList.toggle("hidden", on);
+    if (folderView.bar) folderView.bar.classList.toggle("hidden", !on);
   }
+  if (!on) {
+    selected.clear();
+    folderView && folderView.grid.querySelectorAll(".card.selected").forEach((c) => c.classList.remove("selected"));
+  }
+  updateSelectionBar();
+}
 
-  currentImages = data.items.filter((i) => i.type === "file" && (i.mime_type || "").startsWith("image/"));
-  const grid = el("div", { className: "grid-items" });
-  for (const item of data.items) grid.append(renderItem(item));
-  body.append(grid);
+function toggleItemSelect(item, card) {
+  if (selected.has(item.id)) {
+    selected.delete(item.id);
+    card.classList.remove("selected");
+  } else {
+    selected.add(item.id);
+    card.classList.add("selected");
+  }
+  updateSelectionBar();
+}
+
+// Select all loaded cards; if everything's already selected, clear instead.
+function selectAllLoaded() {
+  if (!folderView) return;
+  const cards = [...folderView.grid.querySelectorAll(".card")];
+  const allOn = cards.length > 0 && cards.every((c) => c._item && selected.has(c._item.id));
+  selected.clear();
+  for (const c of cards) {
+    if (!c._item) continue;
+    if (allOn) c.classList.remove("selected");
+    else { selected.add(c._item.id); c.classList.add("selected"); }
+  }
+  updateSelectionBar();
+}
+
+function updateSelectionBar() {
+  const bar = folderView && folderView.bar;
+  if (!bar) return;
+  const n = selected.size;
+  bar._count.textContent = `${n} selected`;
+  bar._move.disabled = n === 0;
+  bar._del.disabled = n === 0;
+}
+
+async function trashSelected() {
+  const ids = [...selected];
+  if (!ids.length) return;
+  const ok = await confirmDialog({
+    title: `Move ${ids.length} item${ids.length === 1 ? "" : "s"} to trash?`,
+    message: "You can restore them from the trash.",
+    confirmLabel: "Move to trash",
+  });
+  if (!ok) return;
+  try {
+    await api("/api/items/bulk-delete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids }),
+    });
+    toast(`Moved ${ids.length} to trash`);
+    const id = folderView.id;
+    toggleSelectMode(false);
+    await loadFolder(id);
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+async function moveSelected() {
+  const ids = [...selected];
+  if (!ids.length) return;
+  let options = [];
+  try {
+    options = (await api("/api/folders")).folders.map((f) => f.name);
+  } catch {}
+  const dest = await promptDialog({
+    title: `Move ${ids.length} item${ids.length === 1 ? "" : "s"}`,
+    label: "Type a folder name (existing or new).",
+    placeholder: "Folder…",
+    confirmLabel: "Move",
+    options,
+  });
+  if (!dest) return;
+  try {
+    await api("/api/items/move", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids, folder: dest }),
+    });
+    toast(`Moved ${ids.length} to “${dest}”`);
+    const id = folderView.id;
+    toggleSelectMode(false);
+    await loadFolder(id);
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+// A styled text prompt (replacement for window.prompt). Returns Promise<string|null>.
+function promptDialog({ title, label = "", placeholder = "", confirmLabel = "OK", options = [] }) {
+  return new Promise((resolve) => {
+    const input = el("input", { className: "prompt-input", type: "text", placeholder });
+    const card = el("div", { className: "confirm-card" }, el("h3", { textContent: title }));
+    if (label) card.append(el("p", { className: "muted", textContent: label }));
+    if (options.length) {
+      const dl = el("datalist", { id: "prompt-datalist" });
+      for (const o of options) dl.append(el("option", { value: o }));
+      input.setAttribute("list", "prompt-datalist");
+      card.append(dl);
+    }
+    const ok = el("button", { className: "btn btn--accent", textContent: confirmLabel });
+    const cancel = el("button", { className: "btn btn--ghost", textContent: "Cancel" });
+    card.append(input, el("div", { className: "confirm-actions" }, cancel, ok));
+
+    const overlay = el("div", { className: "confirm" }, card);
+    document.body.append(overlay);
+    setTimeout(() => input.focus(), 0);
+
+    const finish = (val) => {
+      overlay.remove();
+      document.removeEventListener("keydown", onKey, true);
+      resolve(val);
+    };
+    const submit = () => finish(input.value.trim() || null);
+    ok.addEventListener("click", submit);
+    cancel.addEventListener("click", () => finish(null));
+    overlay.addEventListener("click", (e) => { if (e.target === overlay) finish(null); });
+    const onKey = (e) => {
+      if (e.key === "Escape") { e.stopPropagation(); finish(null); }
+      if (e.key === "Enter") { e.preventDefault(); submit(); }
+    };
+    document.addEventListener("keydown", onKey, true);
+  });
 }
 
 // Download all files in a folder as a zip (server streams it from R2).
@@ -429,7 +656,12 @@ function highlightWithin(root) {
 
 function renderItem(item) {
   const card = el("div", { className: "card" });
+  card._item = item; // used by select-mode click handling
   const tools = el("div", { className: "card-tools" });
+
+  // Selection checkbox (only visible when the folder is in select mode).
+  const checkbox = el("div", { className: "select-box", "aria-hidden": "true" });
+  card.append(checkbox);
 
   if (item.type === "text") {
     card.className = "card card--text"; // full-width, collapsible text block
@@ -477,6 +709,7 @@ function renderItem(item) {
       const mime = item.mime_type || "";
       if (mime === "application/pdf") face.addEventListener("click", () => openPdf(item));
       else if (mime.startsWith("audio/")) face.addEventListener("click", () => openAudio(item));
+      else if (mime.startsWith("video/")) face.addEventListener("click", () => openVideo(item));
       else face.addEventListener("click", () => downloadFile(item.id));
       card.append(face);
     }
@@ -941,6 +1174,9 @@ function openPdf(item) {
 }
 function openAudio(item) {
   openPreview(el("audio", { className: "lb-audio", controls: true, src: `/api/files/${item.id}` }));
+}
+function openVideo(item) {
+  openPreview(el("video", { className: "lb-video", controls: true, autoplay: true, src: `/api/files/${item.id}` }));
 }
 let galleryItems = [];
 let galleryIndex = -1;

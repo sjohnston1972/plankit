@@ -754,3 +754,80 @@ input, textarea { font: inherit; color: var(--text); }
   --hl-fg: #e9e9ee; --hl-comment: #8b949e; --hl-keyword: #ff7b72;
   --hl-string: #a5d6ff; --hl-number: #79c0ff; --hl-title: #d2a8ff; --hl-attr: #7ee787;
 }
+
+/* ── Multi-select, paging, video preview, prompt dialog ─────────────────────── */
+
+/* Header can hold several buttons on the right. */
+.section-actions { display: flex; gap: 8px; align-items: center; }
+
+/* Sentinel that triggers loading the next page; invisible but occupies a row. */
+.load-sentinel { height: 1px; }
+
+/* Video in the lightbox, sized like an image. */
+.lb-video { max-width: 92vw; max-height: 88vh; border-radius: 8px; background: #000; }
+
+/* Selection checkbox on each card — hidden until the folder is in select mode. */
+.select-box {
+  position: absolute;
+  top: 8px; left: 8px;
+  width: 22px; height: 22px;
+  border-radius: 7px;
+  border: 2px solid var(--border);
+  background: var(--surface);
+  z-index: 3;
+  display: none;
+  pointer-events: none; /* the card handles clicks in select mode */
+}
+.folder-modal.selecting .select-box,
+#folder-modal.selecting .select-box { display: block; }
+#folder-modal.selecting .card { cursor: pointer; }
+#folder-modal.selecting .card .card-tools { display: none; } /* hide per-card tools while selecting */
+#folder-modal.selecting .card.selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.card.selected .select-box {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.card.selected .select-box::after {
+  content: "✓";
+  color: #fff;
+  font-size: 14px;
+  line-height: 18px;
+  display: block;
+  text-align: center;
+}
+
+/* Sticky action bar shown while selecting. */
+.selection-bar {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  margin: 0 2px 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.sel-count { font-weight: 600; }
+.sel-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.selection-bar .btn:disabled { opacity: 0.4; cursor: not-allowed; }
+
+/* Prompt dialog input (reuses .confirm / .confirm-card chrome). */
+.prompt-input {
+  width: 100%;
+  margin: 6px 0 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+}
+.prompt-input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
