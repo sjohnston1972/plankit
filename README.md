@@ -25,11 +25,17 @@ hosted entirely on Cloudflare.
   (keys, snippets) just render as clean text.
 - **Files** — drag-and-drop anywhere, paste an image from the clipboard, or upload.
   Image **thumbnails are generated in your browser** before upload. Click an image to open
-  a **gallery lightbox** — arrow (or swipe) through every image in the folder. **PDFs and
-  audio preview inline**; other files download.
-- **Search** — one box searches note names, note text, and filenames across every folder.
+  a **gallery lightbox** — arrow (or swipe) through every image in the folder. **PDFs,
+  audio, and video preview inline**; other files download. Big folders **load a page at a
+  time** as you scroll.
+- **Bulk actions** — tap **Select** in a folder to pick several items, then **move** them
+  to another folder or send them to **Trash** in one go.
+- **Search** — one box searches note names, note text, filenames, and the **contents of
+  text-based files** (`.txt`, `.md`, `.csv`, `.json`, `.log`, …) across every folder.
 - **Share links** — create a **private, expiring, revocable** link to any item that
   anyone can open *without logging in* (text → a clean read-only page, files → streamed).
+  Uploaded files are always served with hardening (`nosniff`, sandbox, and download-only
+  for risky types like HTML/SVG) so a stored file can never run scripts on the app.
 - **Trash + undo** — deleting moves to Trash with an Undo toast; restore, delete forever,
   or empty trash. Nothing is lost to a mis-click.
 - **Light / dark theme** — light by default, one-tap dark toggle, remembered per device.
@@ -111,10 +117,13 @@ All routes are under `/api` and require the session cookie, except `POST /api/lo
 | `POST` | `/api/folders` | `{ name }` → create a folder |
 | `POST` | `/api/folders/:id` | `{ name }` → rename (duplicate names rejected) |
 | `DELETE` | `/api/folders/:id` | delete a folder + all its items (and R2 blobs) |
-| `GET`  | `/api/folders/:id/items` | list a folder's live items |
-| `GET`  | `/api/search?q=` | search names/text/filenames across folders |
+| `GET`  | `/api/folders/:id/items` | list a folder's live items (paged: `?offset=&limit=`, returns `hasMore`) |
+| `GET`  | `/api/folders/:id/download` | stream all of a folder's files as one `.zip` |
+| `GET`  | `/api/search?q=` | search names/text/filenames **and indexed file contents** |
 | `POST` | `/api/items/text` | `{ folder, text, title? }` → add a note (folder auto-created) |
 | `POST` | `/api/items/file` | multipart `folder`, `file`, optional `thumbnail` |
+| `POST` | `/api/items/move` | `{ ids, folder }` → bulk-move items (folder auto-created) |
+| `POST` | `/api/items/bulk-delete` | `{ ids }` → bulk move to Trash |
 | `POST` | `/api/items/:id` | `{ title?, text? }` → edit a note's name/content |
 | `DELETE` | `/api/items/:id` | move to Trash (`?purge` = permanent + R2 cleanup) |
 | `POST` | `/api/items/:id/restore` | restore from Trash |
@@ -180,10 +189,25 @@ The custom domain `plankit.clydeford.net` is wired up via the `routes` entry in
 
 ### Database migrations
 
-The live schema was extended after launch with `title`, `deleted_at`, and the `shares`
-table. Fresh installs get everything from `schema.sql`; an existing database is migrated
-with one-off `ALTER TABLE` / `CREATE TABLE` commands via
+The live schema was extended after launch with `title`, `deleted_at`, the `shares`
+table, and `content_text` (searchable text of small text-based files). Fresh installs get
+everything from `schema.sql`; an existing database is migrated with one-off
+`ALTER TABLE` / `CREATE TABLE` commands via
 `npx wrangler d1 execute plankit --remote --command "…"`.
+
+To pick up file-content search on an existing database, run once:
+
+```bash
+npx wrangler d1 execute plankit --remote --command "ALTER TABLE items ADD COLUMN content_text TEXT"
+```
+
+### Scheduled cleanup + login throttling
+
+- A **daily cron** (`triggers.crons` in `wrangler.jsonc`) runs the Worker's `scheduled()`
+  handler to purge expired share links and items that have sat in Trash for 30+ days.
+- **Login is rate-limited** (10 tries / 60s per IP) via a Cloudflare rate-limit binding
+  (`LOGIN_RATE_LIMIT`, declared under `unsafe.bindings`). It's optional — the Worker runs
+  fine without it (local dev needs no setup); production picks it up automatically on deploy.
 
 ---
 
