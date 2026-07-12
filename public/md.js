@@ -51,16 +51,26 @@ export function parseInline(text) {
         }
       }
     }
+    // Underscore emphasis only fires at word boundaries, so intraword
+    // underscores (snake_case_name, a_b_c) stay literal — matching CommonMark.
+    // Asterisks fire anywhere (a*b*c → a<em>b</em>c).
+    const isWord = (ch) => ch !== undefined && /[A-Za-z0-9]/.test(ch);
+    const boundaryOk = (openPrev, closeNext) => c !== "_" || (!isWord(openPrev) && !isWord(closeNext));
+
     // strong **...** or __...__
     if ((c === "*" || c === "_") && text[i + 1] === c) {
       const marker = c + c;
       const end = text.indexOf(marker, i + 2);
-      if (end !== -1) { flush(); nodes.push({ type: "strong", children: parseInline(text.slice(i + 2, end)) }); i = end + 2; continue; }
+      if (end !== -1 && boundaryOk(text[i - 1], text[end + 2])) {
+        flush(); nodes.push({ type: "strong", children: parseInline(text.slice(i + 2, end)) }); i = end + 2; continue;
+      }
     }
     // emphasis *...* or _..._
     if (c === "*" || c === "_") {
       const end = text.indexOf(c, i + 1);
-      if (end > i + 1) { flush(); nodes.push({ type: "em", children: parseInline(text.slice(i + 1, end)) }); i = end + 1; continue; }
+      if (end > i + 1 && boundaryOk(text[i - 1], text[end + 1])) {
+        flush(); nodes.push({ type: "em", children: parseInline(text.slice(i + 1, end)) }); i = end + 1; continue;
+      }
     }
     buf += c; i++;
   }

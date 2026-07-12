@@ -28,6 +28,21 @@ test("parseInline handles bold, italic, code, links", () => {
   ]);
 });
 
+test("intraword underscores stay literal; asterisks and _word_ still emphasise", () => {
+  assert.deepEqual(parseInline("snake_case_name"), [{ type: "text", value: "snake_case_name" }]);
+  assert.deepEqual(parseInline("a_b_c"), [{ type: "text", value: "a_b_c" }]);
+  assert.deepEqual(parseInline("an _italic_ word"), [
+    { type: "text", value: "an " },
+    { type: "em", children: [{ type: "text", value: "italic" }] },
+    { type: "text", value: " word" },
+  ]);
+  assert.deepEqual(parseInline("a*b*c"), [
+    { type: "text", value: "a" },
+    { type: "em", children: [{ type: "text", value: "b" }] },
+    { type: "text", value: "c" },
+  ]);
+});
+
 test("parseMarkdown handles headings, fenced code, lists", () => {
   const blocks = parseMarkdown("# Title\n\n```js\nconst a=1;\n```\n\n- one\n- two");
   assert.equal(blocks[0].type, "heading");
