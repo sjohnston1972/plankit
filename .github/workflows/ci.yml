@@ -20,8 +20,10 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          # Vite (which Vitest builds on) needs >= 20.19; 22 is the current LTS.
-          node-version: 22
+          # Node 24 (npm 11) — the same major used for development. Older npm
+          # resolves an optional peer dependency of wrangler differently and
+          # then rejects the lock file as out of sync.
+          node-version: 24
           cache: npm
 
       # `npm ci` installs exactly what package-lock.json pins — no surprise
