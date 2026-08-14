@@ -20,7 +20,8 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          # Vite (which Vitest builds on) needs >= 20.19; 22 is the current LTS.
+          node-version: 22
           cache: npm
 
       # `npm ci` installs exactly what package-lock.json pins — no surprise
