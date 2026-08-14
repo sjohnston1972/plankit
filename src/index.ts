@@ -778,6 +778,18 @@ app.get("/s/:token", async (c) => {
 // binding serves the file if it exists, or index.html (SPA fallback) if not.
 app.all("*", (c) => c.env.ASSETS.fetch(c.req.raw));
 
+// ── last-resort error handler ────────────────────────────────────────────────
+// Without this, an unexpected exception falls through to Hono's default: a
+// plain-text 500. The frontend's api() helper only understands JSON, so it
+// would show a useless "Request failed (500)". Here we log the real error
+// (visible in `wrangler tail` / the Cloudflare dashboard, since observability
+// is on) and hand the browser a JSON body it can actually read. We don't leak
+// the error message itself — it could contain internals.
+app.onError((err, c) => {
+  console.error(err);
+  return c.json({ error: "Internal error" }, 500);
+});
+
 // ── scheduled cleanup (daily cron) ───────────────────────────────────────────
 // Housekeeping so old rows/blobs don't pile up:
 //   • expired share links are dropped
