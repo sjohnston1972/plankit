@@ -1248,6 +1248,32 @@ function when(iso) {
 
 // ── Boot ───────────────────────────────────────────────────────────────────
 
+// After a PWA share the Worker bounces us back here with the outcome in the
+// URL (?shared=2&skipped=1, or ?share=login if the session had expired).
+// Turn that into a toast, then scrub the query string so a refresh or a
+// bookmark doesn't repeat the message.
+function reportShareOutcome() {
+  const q = new URLSearchParams(location.search);
+  if (!q.has("shared") && !q.has("skipped") && !q.has("share")) return;
+
+  if (q.get("share") === "login") {
+    toast("Log in first — that share wasn't saved.", { error: true });
+  } else {
+    const saved = parseInt(q.get("shared") || "0", 10) || 0;
+    const skipped = parseInt(q.get("skipped") || "0", 10) || 0;
+    if (skipped > 0) {
+      const noun = skipped === 1 ? "file was" : "files were";
+      toast(`${skipped} ${noun} too large and ${skipped === 1 ? "wasn't" : "weren't"} saved.`, {
+        error: true,
+      });
+    }
+    if (saved > 0) toast(saved === 1 ? "Saved to Inbox" : `${saved} items saved to Inbox`);
+    else if (skipped === 0) toast("Nothing to save from that share.", { error: true });
+  }
+
+  history.replaceState(null, "", location.pathname);
+}
+
 (async function boot() {
   try {
     const { authenticated } = await api("/api/me");
@@ -1260,6 +1286,7 @@ function when(iso) {
   } catch {
     showLogin();
   }
+  reportShareOutcome();
 })();
 
 // Register the service worker (makes the app installable + work offline).

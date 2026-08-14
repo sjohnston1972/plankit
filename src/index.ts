@@ -236,6 +236,13 @@ app.use("/api/*", async (c, next) => {
 
   const token = getCookie(c, SESSION_COOKIE);
   if (!token || !(await verifySessionToken(c.env.SESSION_SECRET, token, now()))) {
+    // The PWA share target is special: the person just tapped "Share" in some
+    // other app, so a raw 401 JSON body would strand them on a page of text
+    // with no way forward. Bounce them to the app instead, which shows the
+    // login screen and (via ?share=login) explains what happened.
+    if (c.req.method === "POST" && c.req.path === "/api/share-target") {
+      return c.redirect("/?share=login", 303);
+    }
     return c.json({ error: "Not authenticated" }, 401);
   }
   return next();
@@ -452,15 +459,24 @@ app.post("/api/share-target", async (c) => {
   const text = String(form.get("text") ?? "").trim();
   const url = String(form.get("url") ?? "").trim();
   const combined = [title, text, url].filter(Boolean).join("\n");
+  let saved = 0;
+  let skipped = 0;
   if (combined) {
     await c.env.DB.prepare("INSERT INTO items (folder_id, type, text_content) VALUES (?, 'text', ?)")
       .bind(f.id, combined)
       .run();
+    saved++;
   }
 
   for (const entry of form.getAll("files") as unknown[]) {
     if (!(entry instanceof File) || entry.size === 0) continue;
-    if (entry.size > maxUpload(c.env)) continue;
+    // Too big to store. Previously this was a silent `continue` followed by a
+    // "success" redirect, so the file just vanished — count it instead and
+    // tell the user on the way back.
+    if (entry.size > maxUpload(c.env)) {
+      skipped++;
+      continue;
+    }
     const fileId = crypto.randomUUID();
     const safeName = entry.name || "shared-file";
     const fileKey = `${slug(f.name)}/${fileId}-${safeName}`;
@@ -474,9 +490,12 @@ app.post("/api/share-target", async (c) => {
     )
       .bind(f.id, fileKey, safeName, entry.type || "application/octet-stream", entry.size, text)
       .run();
+    saved++;
   }
 
-  return c.redirect("/", 303);
+  // Hand the outcome back to the SPA as query parameters; boot() turns them
+  // into a toast and then wipes them out of the address bar.
+  return c.redirect(`/?shared=${saved}&skipped=${skipped}`, 303);
 });
 
 // Upload a file (and optional client-generated thumbnail). multipart/form-data.
