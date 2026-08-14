@@ -10,6 +10,7 @@
 import { Hono } from "hono";
 import { getCookie } from "hono/cookie";
 import { zipResponse } from "./zip";
+import { contentDisposition } from "./http";
 import {
   verifyPassword,
   createSessionToken,
@@ -97,15 +98,6 @@ function isInlineSafe(mime: string): boolean {
   if (m.startsWith("audio/") || m.startsWith("video/")) return true;
   // Raster images only — NOT image/svg+xml (SVG can carry scripts).
   return /^image\/(png|jpe?g|gif|webp|avif|bmp)$/.test(m);
-}
-
-// RFC 6266 Content-Disposition with both an ASCII fallback and a UTF-8 form,
-// so non-ASCII filenames survive and we don't leak percent-encoding into the
-// visible name (the old `filename="${encodeURIComponent(name)}"` did).
-function contentDisposition(type: "inline" | "attachment", filename: string): string {
-  const name = filename || "file";
-  const ascii = name.replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_");
-  return `${type}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name)}`;
 }
 
 // Build a hardened Response for an R2 blob body.

@@ -6,6 +6,8 @@
 // lands here (images, PDFs, zips) is already compressed, so "store" is a sound
 // default and keeps the code dependency-free.
 
+import { contentDisposition } from "./http";
+
 const CRC_TABLE = (() => {
   const t = new Uint32Array(256);
   for (let n = 0; n < 256; n++) {
@@ -110,11 +112,11 @@ export function zipResponse(bucket: R2Bucket, entries: Entry[], filename: string
     },
   });
 
-  const safe = filename.replace(/[^a-zA-Z0-9._ -]/g, "_") || "files";
+  const base = filename.trim() || "files";
   return new Response(stream, {
     headers: {
       "Content-Type": "application/zip",
-      "Content-Disposition": `attachment; filename="${safe}.zip"`,
+      "Content-Disposition": contentDisposition("attachment", `${base}.zip`),
     },
   });
 }
