@@ -8,15 +8,17 @@
     "deploy": "wrangler deploy",
     "db:init": "wrangler d1 execute plankit --local --file=./schema.sql",
     "db:init:remote": "wrangler d1 execute plankit --remote --file=./schema.sql",
-    "typecheck": "tsc --noEmit",
-    "test": "node --test"
+    "typecheck": "tsc --noEmit && tsc --noEmit -p test/tsconfig.json",
+    "test": "vitest run"
   },
   "dependencies": {
     "hono": "^4.6.14"
   },
   "devDependencies": {
+    "@cloudflare/vitest-pool-workers": "^0.21.3",
     "@cloudflare/workers-types": "^4.20241218.0",
     "typescript": "^5.7.2",
+    "vitest": "^4.1.10",
     "wrangler": "^4.101.0"
   }
 }

@@ -1,0 +1,32 @@
+# Continuous integration.
+#
+# Runs on every push and every pull request. It only ever does two things:
+# typecheck the code, and run the test suite. The tests run the Worker inside
+# a local simulation of the Cloudflare runtime, so this needs no Cloudflare
+# account, no API token, and never touches the live database or bucket.
+
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      # `npm ci` installs exactly what package-lock.json pins — no surprise
+      # version drift between what runs here and what runs on my machine.
+      - run: npm ci
+
+      - run: npm run typecheck
+
+      - run: npm test

@@ -163,6 +163,45 @@ and reads secrets from `.dev.vars`.
 
 ---
 
+## Tests
+
+```bash
+npm test          # run the whole suite
+npm run typecheck # check the types (app + tests)
+```
+
+**What's unusual about these tests.** They don't run in Node — they run inside
+**workerd**, the exact runtime Cloudflare uses in production, via
+`@cloudflare/vitest-pool-workers`. The `DB` and `BUCKET` the tests use are real D1
+and R2 (locally simulated), not hand-written stand-ins.
+
+> **Why that matters.** The usual way to test code that talks to a database is to
+> replace the database with a fake. But then you're testing your fake, and a typo in
+> the real SQL sails straight through. Here the SQL genuinely runs, the files really
+> land in a bucket, and `schema.sql` — the same file production uses — is what
+> creates the tables. If a query breaks, the test breaks.
+>
+> None of it needs a Cloudflare account, an API token, or a network connection, and
+> it can't touch the live database or bucket.
+
+What's covered:
+
+| File | What it checks |
+|---|---|
+| `test/auth.test.ts` | Password hashing and the signed session cookie — wrong passwords, tampered signatures, expiry |
+| `test/http.test.ts` | Download filename headers, including header-injection attempts |
+| `test/zip.test.ts` | The hand-rolled ZIP writer — archives are parsed back and CRCs verified |
+| `test/api.test.ts` | The API end to end: login, the item lifecycle, uploads, share links, the PWA share target |
+| `test/md.test.ts` | The Markdown parser (and that raw HTML in a note stays inert) |
+
+`test/setup.ts` applies `schema.sql` to the test database before each test file, and
+`vitest.config.mts` declares the test bindings — deliberately *not* read from
+`wrangler.jsonc`, which points at the real database and custom domain.
+
+CI (`.github/workflows/ci.yml`) runs typecheck + tests on every push and pull request.
+
+---
+
 ## Deploying to production (first time)
 
 ```bash
@@ -230,9 +269,13 @@ No single `.env` is used by the Worker. Config lives in three places:
 plankit/
 ├── wrangler.jsonc          # Worker config: bindings, assets, custom domain, vars
 ├── schema.sql              # D1 tables (folders, items, shares)
+├── vitest.config.mts       # test config: bindings for the simulated D1/R2
+├── .github/workflows/ci.yml# typecheck + tests on every push and PR
 ├── src/
 │   ├── index.ts            # the Worker: routing, API, shares, R2 serving
-│   └── auth.ts             # password hashing + signed session cookies
+│   ├── auth.ts             # password hashing + signed session cookies
+│   ├── http.ts             # Content-Disposition header building
+│   └── zip.ts              # streaming ZIP writer for folder downloads
 ├── public/                 # the frontend (served as static assets)
 │   ├── index.html
 │   ├── styles.css
@@ -243,8 +286,10 @@ plankit/
 ├── scripts/
 │   ├── setup-secrets.mjs   # one-time password + secret generator
 │   └── make-icons.mjs      # generates the PWA icons
-└── test/
-    └── md.test.mjs         # unit tests for the Markdown parser (run with `npm test`)
+└── test/                   # the test suite (see "Tests" above)
+    ├── setup.ts            # applies schema.sql to the test database
+    ├── helpers.ts          # login + authenticated-fetch helpers
+    └── *.test.ts           # auth, http, zip, api, md
 ```
 
 > **Markdown safety.** Notes render to the page by *building DOM nodes* (never `innerHTML`
