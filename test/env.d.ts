@@ -12,8 +12,10 @@ declare namespace Cloudflare {
     DB: D1Database;
     BUCKET: R2Bucket;
     ASSETS: Fetcher;
-    AUTH_PASSWORD_HASH: string;
-    SESSION_SECRET: string;
+    ACCESS_TEAM_DOMAIN: string;
+    ACCESS_AUD: string;
+    ACCESS_EMAIL: string;
+    DEV_ACCESS_BYPASS: string;
     MAX_UPLOAD_BYTES: string;
   }
 }

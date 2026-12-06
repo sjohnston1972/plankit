@@ -17,6 +17,12 @@
   // automatically on deploy (clydeford.net must be a zone on this account).
   "routes": [{ "pattern": "plankit.clydeford.net", "custom_domain": true }],
 
+  // Only reachable through the custom domain, where Cloudflare Access sits in
+  // front. The free *.workers.dev address and preview URLs would be a side
+  // door around Access, so they're switched off.
+  "workers_dev": false,
+  "preview_urls": false,
+
   // Serve the single-page frontend from /public.
   //  - The Worker handles every request first (run_worker_first). It deals with
   //    /api/* itself and hands everything else to the ASSETS binding, which
@@ -48,10 +54,16 @@
     }
   ],
 
-  // Tunable app settings (non-secret). Secrets (AUTH_PASSWORD_HASH,
-  // SESSION_SECRET) live in .dev.vars locally and `wrangler secret put` in prod.
+  // Non-secret settings. The one secret, ACCESS_EMAIL (the Google account
+  // allowed in), lives in .dev.vars locally and `wrangler secret put` in prod;
+  // it's a secret only because this repo is public.
   "vars": {
-    "MAX_UPLOAD_BYTES": "26214400"
+    "MAX_UPLOAD_BYTES": "26214400",
+    // Cloudflare Access: our team's sign-in domain, and the "audience tag" of
+    // the plankit Access application. The Worker checks both on every token.
+    // Neither is secret.
+    "ACCESS_TEAM_DOMAIN": "https://clydeford.cloudflareaccess.com",
+    "ACCESS_AUD": "eb89efc2bd4d1a828f2199478b9a8ab30dc4f1152f075d47c72c487f619e1359"
   },
 
   // Daily housekeeping (03:17 UTC): purge expired share links and items that
@@ -59,20 +71,6 @@
   // handler (see src/index.ts).
   "triggers": {
     "crons": ["17 3 * * *"]
-  },
-
-  // Rate-limit login attempts (per client IP): at most 10 tries per 60s. This
-  // is a Cloudflare-native binding; the Worker degrades gracefully if it's
-  // absent, so local dev needs no extra setup.
-  "unsafe": {
-    "bindings": [
-      {
-        "name": "LOGIN_RATE_LIMIT",
-        "type": "ratelimit",
-        "namespace_id": "1001",
-        "simple": { "limit": 10, "period": 60 }
-      }
-    ]
   },
 
   "observability": {

@@ -27,11 +27,13 @@ export default defineConfig({
         bindings: {
           // Deliberately tiny so the "file too large" paths are cheap to test.
           MAX_UPLOAD_BYTES: "1024",
-          // PBKDF2 hash of TEST_PASSWORD (see test/helpers.ts). Precomputed so
-          // tests are deterministic; it protects nothing real.
-          AUTH_PASSWORD_HASH:
-            "pbkdf2$100000$cGxhbmtpdHRlc3RzYWx0MQ==$fWLPSR5ripAk59c4FeJXj5ZyxuOdfBw2GUHeSld3Ajc=",
-          SESSION_SECRET: "test-session-secret",
+          // Cloudflare Access settings. Tokens in the tests are signed by a
+          // throwaway key (test/helpers.ts); these just have to match.
+          ACCESS_TEAM_DOMAIN: "https://plankit-test.cloudflareaccess.com",
+          ACCESS_AUD: "test-audience-tag",
+          ACCESS_EMAIL: "owner@example.com",
+          // On, so the tests can prove it only ever applies to localhost.
+          DEV_ACCESS_BYPASS: "1",
         },
         // In production ASSETS serves the SPA out of /public. Tests only
         // exercise the API, so a stub keeps the catch-all route from

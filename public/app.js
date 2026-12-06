@@ -42,11 +42,30 @@ const PAGE_SIZE = 60;
 
 // ── API helpers ──────────────────────────────────────────────────────────────
 
+// Sign-in is Cloudflare Access. When its session ends, Access answers API
+// calls with a redirect to the Google sign-in page (which fetch can't follow
+// across sites), and the Worker answers 401 if a token is missing or invalid.
+// Both mean "signed out": show the gate. `redirect: "manual"` turns the Access
+// redirect into a recognisable "opaqueredirect" response instead of a vague
+// network error.
+class SignedOut extends Error {
+  constructor() { super("signed out"); }
+}
+class Offline extends Error {
+  constructor() { super("You're offline"); }
+}
+
 async function api(path, opts = {}) {
-  const res = await fetch(path, { credentials: "same-origin", ...opts });
-  if (res.status === 401) {
-    showLogin();
-    throw new Error("unauthenticated");
+  let res;
+  try {
+    res = await fetch(path, { credentials: "same-origin", redirect: "manual", ...opts });
+  } catch (err) {
+    if (!navigator.onLine) { showGate("offline"); throw new Offline(); }
+    throw err;
+  }
+  if (res.type === "opaqueredirect" || res.status === 401 || res.status === 403) {
+    showGate("signed-out");
+    throw new SignedOut();
   }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
@@ -124,42 +143,52 @@ $("#theme-btn").addEventListener("click", () =>
 );
 applyTheme(document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light");
 
-// ── Auth ─────────────────────────────────────────────────────────────────────
+// ── Sign-in / offline gate ───────────────────────────────────────────────────
 
-function showLogin() {
-  document.title = "Sign in";
-  $("#app").classList.add("hidden");
-  $("#login").classList.remove("hidden");
-  $("#password").focus();
+// Reloading the page sends the browser through Cloudflare Access, which (with
+// "instant auth") goes straight to Google and back. We do that automatically
+// once; if we land here again within a minute something is misconfigured, so
+// we stop and show a button instead of looping.
+const REAUTH_KEY = "plankit-reauth-at";
+
+function showGate(kind) {
+  const gate = $("#gate");
+  const msg = $("#gate-msg");
+  const btn = $("#gate-btn");
+  if (kind === "offline") {
+    msg.textContent = "You're offline. plank-it will reconnect when your connection is back.";
+    btn.textContent = "Try again";
+    btn.onclick = () => location.reload();
+  } else {
+    let last = 0;
+    try { last = Number(sessionStorage.getItem(REAUTH_KEY)) || 0; } catch {}
+    if (Date.now() - last > 60_000) {
+      try { sessionStorage.setItem(REAUTH_KEY, String(Date.now())); } catch {}
+      location.reload();
+      return;
+    }
+    msg.textContent = "Your session has ended.";
+    btn.textContent = "Sign in with Google";
+    btn.onclick = () => location.reload();
+  }
+  gate.classList.remove("hidden");
+  btn.focus();
+}
+function hideGate() {
+  $("#gate").classList.add("hidden");
 }
 function showApp() {
-  document.title = "plank-it";
-  $("#login").classList.add("hidden");
+  hideGate();
   $("#app").classList.remove("hidden");
 }
 
-$("#login-form").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const errBox = $("#login-error");
-  errBox.classList.add("hidden");
-  try {
-    await api("/api/login", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ password: $("#password").value }),
-    });
-    $("#password").value = "";
-    showApp();
-    loadHome();
-  } catch (err) {
-    errBox.textContent = err.message === "unauthenticated" ? "Incorrect password" : err.message;
-    errBox.classList.remove("hidden");
-  }
+window.addEventListener("online", () => {
+  if ($("#gate-btn").textContent === "Try again") location.reload();
 });
 
-$("#logout").addEventListener("click", async () => {
-  await api("/api/logout", { method: "POST" }).catch(() => {});
-  showLogin();
+// Log out of Cloudflare Access (ends the Google-backed session for this app).
+$("#logout").addEventListener("click", () => {
+  location.href = "/cdn-cgi/access/logout";
 });
 
 // ── Navigation ─────────────────────────────────────────────────────────────
@@ -1249,7 +1278,7 @@ function when(iso) {
 // ── Boot ───────────────────────────────────────────────────────────────────
 
 // After a PWA share the Worker bounces us back here with the outcome in the
-// URL (?shared=2&skipped=1, or ?share=login if the session had expired).
+// URL (?shared=2&skipped=1, or ?share=login if the sign-in had expired).
 // Turn that into a toast, then scrub the query string so a refresh or a
 // bookmark doesn't repeat the message.
 function reportShareOutcome() {
@@ -1257,7 +1286,7 @@ function reportShareOutcome() {
   if (!q.has("shared") && !q.has("skipped") && !q.has("share")) return;
 
   if (q.get("share") === "login") {
-    toast("Log in first — that share wasn't saved.", { error: true });
+    toast("Sign in first — that share wasn't saved.", { error: true });
   } else {
     const saved = parseInt(q.get("shared") || "0", 10) || 0;
     const skipped = parseInt(q.get("skipped") || "0", 10) || 0;
@@ -1276,16 +1305,16 @@ function reportShareOutcome() {
 
 (async function boot() {
   try {
-    const { authenticated } = await api("/api/me");
-    if (authenticated) {
-      showApp();
-      loadHome();
-    } else {
-      showLogin();
-    }
+    await api("/api/me");
   } catch {
-    showLogin();
+    // api() has already shown the right gate (signed out / offline). Anything
+    // else is unexpected: say so rather than showing an empty app.
+    if ($("#gate").classList.contains("hidden")) showGate("offline");
+    return;
   }
+  try { sessionStorage.removeItem(REAUTH_KEY); } catch {}
+  showApp();
+  loadHome();
   reportShareOutcome();
 })();
 

@@ -4,37 +4,23 @@
 //   1. Auth: a single-password login that sets a signed session cookie.
 //   2. Folders + items: a small JSON API backed by D1 (the index) and R2 (blobs).
 //   3. Serving files/thumbnails back out of R2.
-// The frontend (static files in /public) is served by Cloudflare directly; this
-// Worker only ever sees /api/* requests (see wrangler.jsonc -> run_worker_first).
+// The Worker sees every request first (wrangler.jsonc -> run_worker_first): it
+// handles /api/* and /s/* itself and hands everything else to the static files.
+//
+// Sign-in is Cloudflare Access (Google). Access sits in front of the whole site
+// except /s/* (public share links); the Worker re-checks Access's signed token on
+// every /api request — see src/access.ts.
 
 import { Hono } from "hono";
-import { getCookie } from "hono/cookie";
 import { zipResponse } from "./zip";
 import { contentDisposition } from "./http";
-import {
-  verifyPassword,
-  createSessionToken,
-  verifySessionToken,
-  sessionCookieHeader,
-  clearSessionCookieHeader,
-  SESSION_COOKIE,
-} from "./auth";
+import { identify, type AccessEnv } from "./access";
 
-// Cloudflare's rate-limit binding (its type isn't in older workers-types).
-interface RateLimiter {
-  limit(opts: { key: string }): Promise<{ success: boolean }>;
-}
-
-type Bindings = {
+type Bindings = AccessEnv & {
   DB: D1Database;
   BUCKET: R2Bucket;
   ASSETS: Fetcher;
-  AUTH_PASSWORD_HASH: string;
-  SESSION_SECRET: string;
   MAX_UPLOAD_BYTES: string;
-  // Optional: a Cloudflare rate-limit binding that throttles login attempts.
-  // Absent locally / if not configured — the code degrades gracefully.
-  LOGIN_RATE_LIMIT?: RateLimiter;
 };
 
 // Trashed items older than this are purged automatically by the daily cron.
@@ -43,8 +29,6 @@ const TRASH_TTL_DAYS = 30;
 const app = new Hono<{ Bindings: Bindings }>();
 
 // ── helpers ──────────────────────────────────────────────────────────────────
-
-const now = () => Date.now();
 
 function maxUpload(env: Bindings): number {
   const n = parseInt(env.MAX_UPLOAD_BYTES ?? "", 10);
@@ -190,7 +174,7 @@ function sharedTextPage(title: string, body: string): string {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escapeHtml(title)} · plank-it</title>
-<link rel="stylesheet" href="/vendor/highlight-theme.css">
+<link rel="stylesheet" href="/s/_/hljs.css">
 <style>
   :root{color-scheme:light dark;--hl-fg:#1b1c24;--hl-comment:#6a737d;--hl-keyword:#d73a49;--hl-string:#032f62;--hl-number:#005cc5;--hl-title:#6f42c1;--hl-attr:#22863a}
   body{margin:0;background:#f4f5fb;color:#1b1c24;font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;line-height:1.5}
@@ -215,9 +199,9 @@ function sharedTextPage(title: string, body: string): string {
 <footer>Shared via plank-it</footer>
 </main>
 <script id="raw" type="application/json">${data}</script>
-<script src="/vendor/highlight.min.js"></script>
+<script src="/s/_/hljs.js"></script>
 <script type="module">
-  import { renderMarkdown } from "/md.js";
+  import { renderMarkdown } from "/s/_/md.js";
   const raw = JSON.parse(document.getElementById("raw").textContent);
   const target = document.getElementById("body");
   target.appendChild(renderMarkdown(raw));
@@ -226,20 +210,15 @@ function sharedTextPage(title: string, body: string): string {
 </body></html>`;
 }
 
-// ── auth middleware: everything under /api needs a valid session ─────────────
-// ...except the login check itself and the "am I logged in?" probe.
-
-const PUBLIC_PATHS = new Set(["/api/login", "/api/me"]);
+// ── auth middleware: every /api route needs a valid Cloudflare Access token ──
 
 app.use("/api/*", async (c, next) => {
-  if (PUBLIC_PATHS.has(c.req.path)) return next();
-
-  const token = getCookie(c, SESSION_COOKIE);
-  if (!token || !(await verifySessionToken(c.env.SESSION_SECRET, token, now()))) {
+  const email = await identify(c.env, c.req.raw);
+  if (!email) {
     // The PWA share target is special: the person just tapped "Share" in some
     // other app, so a raw 401 JSON body would strand them on a page of text
-    // with no way forward. Bounce them to the app instead, which shows the
-    // login screen and (via ?share=login) explains what happened.
+    // with no way forward. Bounce them to the app instead, which (via
+    // ?share=login) explains what happened.
     if (c.req.method === "POST" && c.req.path === "/api/share-target") {
       return c.redirect("/?share=login", 303);
     }
@@ -248,43 +227,11 @@ app.use("/api/*", async (c, next) => {
   return next();
 });
 
-// ── auth routes ──────────────────────────────────────────────────────────────
-
-app.post("/api/login", async (c) => {
-  // Throttle brute-force guessing (per client IP), if the binding is configured.
-  if (c.env.LOGIN_RATE_LIMIT) {
-    const ip = c.req.header("cf-connecting-ip") || "unknown";
-    const { success } = await c.env.LOGIN_RATE_LIMIT.limit({ key: ip });
-    if (!success) {
-      c.header("Cache-Control", "no-store");
-      return c.json({ error: "Too many attempts. Wait a minute and try again." }, 429);
-    }
-  }
-
-  const { password } = await c.req.json<{ password?: string }>().catch(() => ({ password: undefined }));
-  if (!password || typeof password !== "string") {
-    return c.json({ error: "Password required" }, 400);
-  }
-  const ok = await verifyPassword(password, c.env.AUTH_PASSWORD_HASH);
-  if (!ok) return c.json({ error: "Incorrect password" }, 401);
-
-  const token = await createSessionToken(c.env.SESSION_SECRET, now());
-  c.header("Set-Cookie", sessionCookieHeader(token));
+// Lightweight probe used by the frontend on load. Reaching it at all means
+// Access let us in; it also confirms the Worker accepted the token.
+app.get("/api/me", (c) => {
   c.header("Cache-Control", "no-store");
-  return c.json({ ok: true });
-});
-
-app.post("/api/logout", (c) => {
-  c.header("Set-Cookie", clearSessionCookieHeader());
-  return c.json({ ok: true });
-});
-
-// Lightweight probe used by the frontend on load to decide login vs app.
-app.get("/api/me", async (c) => {
-  const token = getCookie(c, SESSION_COOKIE);
-  const authed = !!token && (await verifySessionToken(c.env.SESSION_SECRET, token, now()));
-  c.header("Cache-Control", "no-store");
-  return c.json({ authenticated: authed });
+  return c.json({ authenticated: true });
 });
 
 // ── folders ──────────────────────────────────────────────────────────────────
@@ -756,7 +703,22 @@ app.get("/api/thumbs/:id", async (c) => {
   });
 });
 
-// Public share endpoint — NOT under /api, so no login required.
+// The few static files the public share page needs. Cloudflare Access only
+// lets strangers reach /s/*, so the page can't load /md.js etc. directly;
+// these aliases serve exactly those files (and nothing else) under /s/_/.
+const SHARE_ASSETS: Record<string, string> = {
+  "md.js": "/md.js",
+  "hljs.js": "/vendor/highlight.min.js",
+  "hljs.css": "/vendor/highlight-theme.css",
+};
+app.get("/s/_/:file", (c) => {
+  const path = SHARE_ASSETS[c.req.param("file")];
+  if (!path) return c.text("Not found", 404);
+  return c.env.ASSETS.fetch(new Request(new URL(path, c.req.url)));
+});
+
+// Public share endpoint — NOT under /api, so no sign-in required. (Cloudflare
+// Access has a matching "bypass" rule for /s/*.)
 app.get("/s/:token", async (c) => {
   const token = c.req.param("token");
   const share = await c.env.DB.prepare("SELECT item_id, expires_at FROM shares WHERE token = ?")

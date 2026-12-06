@@ -2,22 +2,23 @@
 //
 // These run the real src/index.ts inside workerd against a real (locally
 // simulated) D1 and R2, so they exercise the actual SQL and the actual R2
-// reads/writes — not stubs. Each test logs in through /api/login exactly as
-// the browser does.
+// reads/writes — not stubs. Each request carries a Cloudflare Access token
+// signed by a throwaway test key (see helpers.ts), so the Worker runs the same
+// token checks it runs in production.
 
 import { env, SELF } from "cloudflare:test";
 import { describe, it, expect, beforeAll } from "vitest";
-import { login, authed, anon, TEST_PASSWORD } from "./helpers";
+import { login, authed, anon, accessJwt } from "./helpers";
 
-let cookie: string;
+let auth: string;
 
 beforeAll(async () => {
-  cookie = await login();
+  auth = await login();
 });
 
 /** Create a text item and return its id. */
 async function makeNote(folder: string, text: string): Promise<number> {
-  const res = await authed(cookie, "/api/items/text", {
+  const res = await authed(auth, "/api/items/text", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ folder, text }),
@@ -31,51 +32,80 @@ async function makeFile(folder: string, filename: string, body: string, type = "
   const form = new FormData();
   form.set("folder", folder);
   form.set("file", new File([body], filename, { type }));
-  const res = await authed(cookie, "/api/items/file", { method: "POST", body: form });
+  const res = await authed(auth, "/api/items/file", { method: "POST", body: form });
   return { status: res.status, json: await res.json<{ id?: number; error?: string }>() };
 }
 
 // ── auth gating ─────────────────────────────────────────────────────────────
 
-describe("authentication", () => {
-  it("rejects the wrong password", async () => {
-    const res = await anon("/api/login", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ password: "not-the-password" }),
-    });
-    expect(res.status).toBe(401);
-    expect(res.headers.get("set-cookie")).toBe(null);
-  });
-
-  it("accepts the right password and issues an HttpOnly cookie", async () => {
-    const res = await anon("/api/login", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ password: TEST_PASSWORD }),
-    });
+describe("authentication (Cloudflare Access token)", () => {
+  it("lets a valid Access token in", async () => {
+    const res = await authed(auth, "/api/me");
     expect(res.status).toBe(200);
-    expect(res.headers.get("set-cookie")).toContain("HttpOnly");
+    expect(await res.json()).toEqual({ authenticated: true });
   });
 
-  it("answers /api/me honestly with and without a session", async () => {
-    expect(await (await anon("/api/me")).json()).toEqual({ authenticated: false });
-    expect(await (await authed(cookie, "/api/me")).json()).toEqual({ authenticated: true });
-  });
-
-  it("locks every other /api route behind the cookie", async () => {
-    for (const path of ["/api/folders", "/api/trash", "/api/search?q=x", "/api/files/1"]) {
+  it("locks every /api route when there is no token", async () => {
+    for (const path of ["/api/me", "/api/folders", "/api/trash", "/api/search?q=x", "/api/files/1"]) {
       const res = await anon(path);
       expect(res.status, path).toBe(401);
       expect(await res.json(), path).toEqual({ error: "Not authenticated" });
     }
   });
 
-  it("rejects a forged session cookie", async () => {
-    const res = await SELF.fetch("https://plankit.test/api/folders", {
-      headers: { Cookie: "plankit_session=99999999999.fakesignature" },
-    });
-    expect(res.status).toBe(401);
+  it("rejects tokens that are wrong in any way", async () => {
+    const otherKey = (
+      (await crypto.subtle.generateKey(
+        { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
+        true,
+        ["sign", "verify"]
+      )) as CryptoKeyPair
+    ).privateKey;
+    const now = Math.floor(Date.now() / 1000);
+    const bad: Record<string, string> = {
+      "someone else's email": await accessJwt({ email: "intruder@example.com" }),
+      "another app's audience": await accessJwt({ aud: ["not-plankit"] }),
+      "another team's issuer": await accessJwt({ iss: "https://evil.cloudflareaccess.com" }),
+      "expired": await accessJwt({ exp: now - 3600 }),
+      "not yet valid": await accessJwt({ nbf: now + 3600 }),
+      "not an app token": await accessJwt({ type: undefined }),
+      "signed by a different key": await accessJwt({}, { key: otherKey }),
+      "unknown key id": await accessJwt({}, { kid: "nope" }),
+      "garbage": "not.a.jwt",
+    };
+    for (const [why, jwt] of Object.entries(bad)) {
+      expect((await authed(jwt, "/api/folders")).status, why).toBe(401);
+    }
+  });
+
+  it("rejects a tampered payload even with a real signature", async () => {
+    const [h, , s] = auth.split(".");
+    const forged = btoa(JSON.stringify({ email: env.ACCESS_EMAIL, aud: [env.ACCESS_AUD], exp: 9e9, type: "app" }))
+      .replace(/=+$/, "");
+    expect((await authed(`${h}.${forged}.${s}`, "/api/folders")).status).toBe(401);
+  });
+
+  it("only honours the local-dev bypass on localhost", async () => {
+    // DEV_ACCESS_BYPASS is "1" in the test config: on any real hostname it
+    // must do nothing...
+    expect((await anon("/api/folders")).status).toBe(401);
+    // ...while on localhost it stands in for Access.
+    const local = await SELF.fetch("http://localhost/api/me");
+    expect(local.status).toBe(200);
+  });
+
+  it("matches the allowed email case-insensitively", async () => {
+    const jwt = await accessJwt({ email: env.ACCESS_EMAIL.toUpperCase() });
+    expect((await authed(jwt, "/api/me")).status).toBe(200);
+  });
+});
+
+describe("public share page assets", () => {
+  it("serves only the allow-listed files under /s/_/", async () => {
+    for (const f of ["md.js", "hljs.js", "hljs.css"]) {
+      expect((await anon(`/s/_/${f}`)).status, f).toBe(200);
+    }
+    expect((await anon("/s/_/app.js")).status).toBe(404);
   });
 });
 
@@ -84,7 +114,7 @@ describe("authentication", () => {
 describe("item lifecycle", () => {
   it("creates a folder on the fly when a note is dropped into it", async () => {
     await makeNote("Ideas", "first idea");
-    const { folders } = await (await authed(cookie, "/api/folders")).json<{
+    const { folders } = await (await authed(auth, "/api/folders")).json<{
       folders: { name: string; item_count: number }[];
     }>();
     const ideas = folders.find((f) => f.name === "Ideas");
@@ -94,7 +124,7 @@ describe("item lifecycle", () => {
 
   it("edits an item's title and text", async () => {
     const id = await makeNote("Ideas", "draft");
-    const res = await authed(cookie, `/api/items/${id}`, {
+    const res = await authed(auth, `/api/items/${id}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ title: "My note", text: "final" }),
@@ -111,38 +141,38 @@ describe("item lifecycle", () => {
     const id = await makeNote("Ideas", "temporary");
 
     // Trash it.
-    expect((await authed(cookie, `/api/items/${id}`, { method: "DELETE" })).status).toBe(200);
-    const { items: trashed } = await (await authed(cookie, "/api/trash")).json<{
+    expect((await authed(auth, `/api/items/${id}`, { method: "DELETE" })).status).toBe(200);
+    const { items: trashed } = await (await authed(auth, "/api/trash")).json<{
       items: { id: number }[];
     }>();
     expect(trashed.some((i) => i.id === id)).toBe(true);
 
     // Restore it — it leaves the trash.
     expect(
-      (await authed(cookie, `/api/items/${id}/restore`, { method: "POST" })).status
+      (await authed(auth, `/api/items/${id}/restore`, { method: "POST" })).status
     ).toBe(200);
-    const { items: afterRestore } = await (await authed(cookie, "/api/trash")).json<{
+    const { items: afterRestore } = await (await authed(auth, "/api/trash")).json<{
       items: { id: number }[];
     }>();
     expect(afterRestore.some((i) => i.id === id)).toBe(false);
 
     // Purge it — the row is gone.
     expect(
-      (await authed(cookie, `/api/items/${id}?purge=1`, { method: "DELETE" })).status
+      (await authed(auth, `/api/items/${id}?purge=1`, { method: "DELETE" })).status
     ).toBe(200);
     expect(await env.DB.prepare("SELECT id FROM items WHERE id = ?").bind(id).first()).toBe(null);
   });
 
   it("returns 404 for an item that doesn't exist and 400 for a nonsense id", async () => {
-    expect((await authed(cookie, "/api/items/999999", { method: "DELETE" })).status).toBe(404);
-    const bad = await authed(cookie, "/api/items/abc", { method: "DELETE" });
+    expect((await authed(auth, "/api/items/999999", { method: "DELETE" })).status).toBe(404);
+    const bad = await authed(auth, "/api/items/abc", { method: "DELETE" });
     expect(bad.status).toBe(400);
     expect(await bad.json()).toEqual({ error: "Bad id" });
   });
 
   it("finds notes by their text", async () => {
     await makeNote("Ideas", "a memorable pangolin appears");
-    const { items } = await (await authed(cookie, "/api/search?q=pangolin")).json<{
+    const { items } = await (await authed(auth, "/api/search?q=pangolin")).json<{
       items: { text_content: string }[];
     }>();
     expect(items.length).toBeGreaterThan(0);
@@ -157,7 +187,7 @@ describe("file upload and serving", () => {
     const { status, json } = await makeFile("Docs", "my report (final).txt", "hello file");
     expect(status).toBe(200);
 
-    const res = await authed(cookie, `/api/files/${json.id}?download`);
+    const res = await authed(auth, `/api/files/${json.id}?download`);
     expect(res.status).toBe(200);
     expect(await res.text()).toBe("hello file");
 
@@ -176,20 +206,20 @@ describe("file upload and serving", () => {
 
   it("validates ids on the blob routes instead of throwing (issue #2)", async () => {
     for (const path of ["/api/files/abc", "/api/thumbs/abc", "/api/files/1.5"]) {
-      const res = await authed(cookie, path);
+      const res = await authed(auth, path);
       expect(res.status, path).toBe(400);
       expect(await res.json(), path).toEqual({ error: "Bad id" });
     }
   });
 
   it("404s for a valid id that has no blob", async () => {
-    expect((await authed(cookie, "/api/files/999999")).status).toBe(404);
-    expect((await authed(cookie, "/api/thumbs/999999")).status).toBe(404);
+    expect((await authed(auth, "/api/files/999999")).status).toBe(404);
+    expect((await authed(auth, "/api/thumbs/999999")).status).toBe(404);
   });
 
   it("never serves an uploaded HTML file inline", async () => {
     const { json } = await makeFile("Docs", "evil.html", "<script>alert(1)</script>", "text/html");
-    const res = await authed(cookie, `/api/files/${json.id}`);
+    const res = await authed(auth, `/api/files/${json.id}`);
     expect(res.headers.get("Content-Disposition")).toContain("attachment");
     expect(res.headers.get("Content-Security-Policy")).toBe("sandbox");
   });
@@ -200,7 +230,7 @@ describe("file upload and serving", () => {
 describe("share links", () => {
   it("creates a link that strangers can open without logging in", async () => {
     const id = await makeNote("Shared", "a public note");
-    const res = await authed(cookie, `/api/items/${id}/share`, {
+    const res = await authed(auth, `/api/items/${id}/share`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({}),
@@ -217,7 +247,7 @@ describe("share links", () => {
   it("records an expiry when one is asked for, and 410s once it passes", async () => {
     const id = await makeNote("Shared", "temporary note");
     const { token, expires_at } = await (
-      await authed(cookie, `/api/items/${id}/share`, {
+      await authed(auth, `/api/items/${id}/share`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ hours: 24 }),
@@ -236,27 +266,27 @@ describe("share links", () => {
   it("lists and revokes links", async () => {
     const id = await makeNote("Shared", "revocable");
     const { token } = await (
-      await authed(cookie, `/api/items/${id}/share`, {
+      await authed(auth, `/api/items/${id}/share`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({}),
       })
     ).json<{ token: string }>();
 
-    const { shares } = await (await authed(cookie, `/api/items/${id}/shares`)).json<{
+    const { shares } = await (await authed(auth, `/api/items/${id}/shares`)).json<{
       shares: { token: string; url: string }[];
     }>();
     expect(shares.map((s) => s.token)).toContain(token);
     expect(shares[0].url).toContain(`/s/${token}`);
 
-    expect((await authed(cookie, `/api/shares/${token}`, { method: "DELETE" })).status).toBe(200);
+    expect((await authed(auth, `/api/shares/${token}`, { method: "DELETE" })).status).toBe(200);
     expect((await anon(`/s/${token}`)).status).toBe(404);
   });
 
   it("won't share a trashed item", async () => {
     const id = await makeNote("Shared", "about to be binned");
-    await authed(cookie, `/api/items/${id}`, { method: "DELETE" });
-    const res = await authed(cookie, `/api/items/${id}/share`, {
+    await authed(auth, `/api/items/${id}`, { method: "DELETE" });
+    const res = await authed(auth, `/api/items/${id}/share`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({}),
@@ -267,7 +297,7 @@ describe("share links", () => {
   it("serves a shared file under its real name", async () => {
     const { json } = await makeFile("Shared", "Übersicht.txt", "shared bytes");
     const { token } = await (
-      await authed(cookie, `/api/items/${json.id}/share`, {
+      await authed(auth, `/api/items/${json.id}/share`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({}),
@@ -304,7 +334,7 @@ describe("PWA share target", () => {
   });
 
   it("stows shared text in the Inbox and reports success", async () => {
-    const res = await authed(cookie, "/api/share-target", {
+    const res = await authed(auth, "/api/share-target", {
       method: "POST",
       body: shareForm({ title: "A link", url: "https://example.com" }),
     });
@@ -319,7 +349,7 @@ describe("PWA share target", () => {
   });
 
   it("reports oversized files as skipped rather than dropping them silently", async () => {
-    const res = await authed(cookie, "/api/share-target", {
+    const res = await authed(auth, "/api/share-target", {
       method: "POST",
       body: shareForm({}, [
         new File(["small"], "ok.txt", { type: "text/plain" }),
@@ -337,7 +367,7 @@ describe("PWA share target", () => {
   });
 
   it("says so when a share contained nothing at all", async () => {
-    const res = await authed(cookie, "/api/share-target", { method: "POST", body: shareForm({}) });
+    const res = await authed(auth, "/api/share-target", { method: "POST", body: shareForm({}) });
     expect(res.headers.get("location")).toBe("/?shared=0&skipped=0");
   });
 });
@@ -350,7 +380,7 @@ describe("error handling", () => {
     // inside the upload handler. Before the onError handler existed this fell
     // through to Hono's default: a plain-text 500 the frontend couldn't read,
     // so the UI could only manage "Request failed (500)".
-    const res = await authed(cookie, "/api/items/file", {
+    const res = await authed(auth, "/api/items/file", {
       method: "POST",
       headers: { "Content-Type": "multipart/form-data; boundary=nonsense" },
       body: "this is not a multipart body at all",
@@ -362,7 +392,7 @@ describe("error handling", () => {
   });
 
   it("handles a malformed JSON body as a 400, not a crash", async () => {
-    const res = await authed(cookie, "/api/items/text", {
+    const res = await authed(auth, "/api/items/text", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: "this is not json",

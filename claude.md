@@ -26,30 +26,31 @@ repo: https://github.com/sjohnston1972/plankit
 
 ---
 
-## Auth — single user (just me)
-- One user only. No signup, no "users" table.
-- Login is a single password. Store a **hash** of it (never the plain text) as a secret
-  called `AUTH_PASSWORD_HASH`. Use PBKDF2 via the built-in Web Crypto API.
-- On a correct password, set a signed, **HttpOnly, Secure** session cookie (signed with a
-  secret called `SESSION_SECRET`). Every route except the login route checks this cookie first.
+## Auth — single user (just me), via Google
+- One user only. No signup, no "users" table, **no password or login screen in the app**.
+- Sign-in is **Cloudflare Access** with **Google** as the only login method (Instant Auth on).
+  The Access application "plankit" uses my reusable Steven-only Google policy. A separate
+  bypass application leaves `/s/*` (public share links), the manifest and icons public.
+- The Worker doesn't just trust Access: it verifies the `Cf-Access-Jwt-Assertion` token on
+  every `/api` route (signature, audience `ACCESS_AUD`, issuer `ACCESS_TEAM_DOMAIN`, expiry,
+  and that the email is `ACCESS_EMAIL`). See `src/access.ts`. `workers_dev` stays off.
 
-> **Plain English:** a "hash" is a scrambled, one-way version of the password — even if the
-> database leaked, nobody could read my actual password. The cookie is the wristband that
-> tells the app "this browser already logged in," so I don't re-type the password every click.
+> **Plain English:** Access is the bouncer at the door who checks my Google account. The
+> Worker is a second bouncer who checks the wristband Access hands out, so nothing gets in
+> even if someone finds a way round the door.
 
 ---
 
 ## Secrets & config (the Cloudflare way)
 There is no single `.env` file in a Worker. Config is split into three places:
-- **Bindings** (the D1 database and R2 bucket) are declared in **`wrangler.jsonc`**, not in code.
-- **Local dev secrets** go in **`.dev.vars`** (must be gitignored).
+- **Bindings** (the D1 database and R2 bucket) and non-secret vars (`ACCESS_TEAM_DOMAIN`,
+  `ACCESS_AUD`) are declared in **`wrangler.jsonc`**, not in code.
+- **Local dev settings** go in **`.dev.vars`** (must be gitignored): `DEV_ACCESS_BYPASS=1`
+  (only honoured on localhost) and `ACCESS_EMAIL`.
 - **Production secrets** are pushed up with **`wrangler secret put`**.
 
-Secrets this app needs: `AUTH_PASSWORD_HASH`, `SESSION_SECRET`.
-
-**First-time setup task for you (Claude Code):** generate a strong password for me, hash it,
-write the hash + a random `SESSION_SECRET` into `.dev.vars`, then tell me the plain-text
-password **once** so I can log in. Never commit `.dev.vars`. Never log secret values.
+Secrets this app needs: `ACCESS_EMAIL` (secret only because the repo is public).
+Never commit `.dev.vars`. Never log secret values.
 
 ---
 

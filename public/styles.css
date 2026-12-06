@@ -114,16 +114,20 @@ input, textarea { font: inherit; color: var(--text); }
 }
 .brand--big .dot { width: 16px; height: 16px; }
 
-/* ── Login ─────────────────────────────────────────────────────────────── */
-.login {
-  position: relative;
-  z-index: 1;
-  min-height: 100dvh;
+/* ── Sign-in / offline gate ─────────────────────────────────────────────
+   Shown when the Cloudflare Access session has ended or the network is gone.
+   It's fixed and on top of everything (z-index above every modal, preview
+   and dialog), so it can never end up hidden behind an open folder. */
+.gate {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  background: var(--bg);
   display: grid;
   place-items: center;
   padding: 24px;
 }
-.login-card {
+.gate-card {
   width: min(380px, 100%);
   background: var(--surface);
   border: 1px solid var(--border);
@@ -133,26 +137,10 @@ input, textarea { font: inherit; color: var(--text); }
   flex-direction: column;
   gap: 14px;
   box-shadow: var(--shadow);
+  text-align: center;
 }
-.login-card .muted { margin: -4px 0 6px; }
-.tagline { margin: -4px 0 8px; color: var(--muted); font-size: 14.5px; line-height: 1.5; }
-.etym {
-  margin: 8px 0 0;
-  font-size: 12.5px;
-  line-height: 1.55;
-  color: var(--text);
-  border-top: 1px solid var(--border);
-  padding-top: 14px;
-}
-.etym em { font-style: italic; color: var(--accent); }
-.login-card input {
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 12px 14px;
-  outline: none;
-}
-.login-card input:focus { border-color: var(--accent); }
+.gate-card .brand { justify-content: center; }
+.gate-card p { margin: 0; line-height: 1.5; }
 .error { color: var(--danger); font-size: 14px; margin: 0; }
 
 /* ── Topbar ────────────────────────────────────────────────────────────── */

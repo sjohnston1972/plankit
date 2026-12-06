@@ -78,16 +78,40 @@ everything else to the `ASSETS` binding, which serves `/public` (falling back to
 
 ---
 
-## Auth — just you
+## Auth — just you, via Google (Cloudflare Access)
 
-No signup, no users table. Login is a **single password**.
+There is no password and no login screen in the app. Sign-in is handled by
+**Cloudflare Access**, Cloudflare's "front door" service, using your Google account.
 
-- The password is never stored — only a one-way **PBKDF2-HMAC-SHA256** hash, in a secret
-  called `AUTH_PASSWORD_HASH`. (Production Workers cap PBKDF2 at **100,000 iterations**;
-  going higher throws only in production, so the code uses exactly that.)
-- A correct password sets a **signed, HttpOnly, Secure** cookie (HMAC with `SESSION_SECRET`).
-  Every `/api/*` route except login/probe verifies it first. All crypto is the built-in
-  Web Crypto API — no third-party libraries. See `src/auth.ts`.
+- An Access application called **plankit** covers `plankit.clydeford.net`. Its policy
+  (the reusable **finance-stevie-only** policy) allows exactly one email address and
+  requires the **Google** login method.
+- **Instant Auth** is on: Google is the only login method, so you skip Cloudflare's
+  "choose how to sign in" page and go straight to Google's account picker.
+- The session lasts **30 days** (`720h`), set on the Access application.
+- A second Access application, **"plankit share links, manifest and icons (public,
+  bypass Access)"**, leaves `/s/*` (public share links), `/manifest.webmanifest` and the
+  two icons open to everyone. Everything else needs the Google sign-in.
+
+> **Plain English.** Access is a bouncer at the door: nobody reaches the app at all until
+> Google has vouched for them. When Access lets you in, it hands the request a signed
+> wristband (a token in the `Cf-Access-Jwt-Assertion` header).
+>
+> **Why the Worker checks again.** If the app were ever reachable another way (a
+> mistyped Access path, a test URL), the bouncer wouldn't be there. So `src/access.ts`
+> checks the wristband on every `/api` request: the signature against Cloudflare's
+> published public keys, that it was issued for *this* app (the "audience tag",
+> `ACCESS_AUD`), by *your* team (`ACCESS_TEAM_DOMAIN`), hasn't expired, and names *your*
+> email (`ACCESS_EMAIL`). The free `*.workers.dev` address is also switched off
+> (`workers_dev: false`), so the custom domain, with Access in front, is the only way in.
+
+**When the session ends**, API calls start getting redirected to Google. The app spots
+this, reloads once (which sends you through Google and straight back), and otherwise
+shows a "Your session has ended" screen with a **Sign in with Google** button. **Log out**
+goes to `/cdn-cgi/access/logout`, which ends the Access session.
+
+To change who's allowed in, edit the policy in the Cloudflare dashboard (**Zero Trust →
+Access → Applications → plankit**) *and* the `ACCESS_EMAIL` secret, because the Worker checks it too.
 
 ---
 
@@ -105,14 +129,12 @@ Full schema in `schema.sql`.
 
 ## API reference
 
-All routes are under `/api` and require the session cookie, except `POST /api/login`,
-`GET /api/me`, and the public `GET /s/:token`.
+All routes are under `/api` and require a valid Cloudflare Access token, except the public
+`GET /s/:token` share links (and the `/s/_/…` files the share page loads).
 
 | Method | Path | Purpose |
 |--------|------|---------|
-| `POST` | `/api/login` | `{ password }` → sets session cookie |
-| `POST` | `/api/logout` | clears the cookie |
-| `GET`  | `/api/me` | `{ authenticated: bool }` |
+| `GET`  | `/api/me` | `{ authenticated: true }`. Reaching it at all means you're signed in |
 | `GET`  | `/api/folders` | list folders with (non-trashed) item counts |
 | `POST` | `/api/folders` | `{ name }` → create a folder |
 | `POST` | `/api/folders/:id` | `{ name }` → rename (duplicate names rejected) |
@@ -147,9 +169,9 @@ All routes are under `/api` and require the session cookie, except `POST /api/lo
 ```bash
 npm install
 
-# 1. Generate your password + secrets (writes .dev.vars, prints the password ONCE)
-node scripts/setup-secrets.mjs
-#    or choose your own:  node scripts/setup-secrets.mjs --password "my password"
+# 1. Create .dev.vars (gitignored) with:
+#      DEV_ACCESS_BYPASS=1
+#      ACCESS_EMAIL=you@gmail.com
 
 # 2. Create the local database tables
 npm run db:init
@@ -159,7 +181,12 @@ npm run dev          # → http://127.0.0.1:8787
 ```
 
 Local dev uses an on-disk fake D1 + R2 (nothing touches your real Cloudflare account)
-and reads secrets from `.dev.vars`.
+and reads settings from `.dev.vars`.
+
+> **Signing in locally.** There's no Cloudflare Access in front of `wrangler dev`, so
+> `DEV_ACCESS_BYPASS=1` lets requests to `localhost` / `127.0.0.1` through as you. The
+> Worker ignores it for any other hostname, so even if it were set in production it
+> couldn't open the live site. A test proves exactly that.
 
 ---
 
@@ -188,11 +215,14 @@ What's covered:
 
 | File | What it checks |
 |---|---|
-| `test/auth.test.ts` | Password hashing and the signed session cookie — wrong passwords, tampered signatures, expiry |
 | `test/http.test.ts` | Download filename headers, including header-injection attempts |
 | `test/zip.test.ts` | The hand-rolled ZIP writer — archives are parsed back and CRCs verified |
-| `test/api.test.ts` | The API end to end: login, the item lifecycle, uploads, share links, the PWA share target |
+| `test/api.test.ts` | The API end to end: Access token checks (wrong email/audience/issuer/key, expired, tampered), the item lifecycle, uploads, share links, the PWA share target |
 | `test/md.test.ts` | The Markdown parser (and that raw HTML in a note stays inert) |
+
+Access tokens in the tests are signed with a throwaway RSA key generated per run; the
+Worker's request for Cloudflare's public keys is answered locally with the matching key
+(`test/helpers.ts`). So the real verification code runs, with no network.
 
 `test/setup.ts` applies `schema.sql` to the test database before each test file, and
 `vitest.config.mts` declares the test bindings — deliberately *not* read from
@@ -214,13 +244,21 @@ npx wrangler r2 bucket create plankit-files
 # 3. Create the tables in the real database
 npm run db:init:remote
 
-# 4. Push your secrets up (values from .dev.vars)
-npx wrangler secret put AUTH_PASSWORD_HASH
-npx wrangler secret put SESSION_SECRET
+# 4. Tell the Worker which Google account is allowed in
+npx wrangler secret put ACCESS_EMAIL
 
 # 5. Deploy
 npm run deploy
 ```
+
+Then set up Cloudflare Access (Zero Trust → Access → Applications), or use the API:
+
+1. **plankit**: self-hosted, domain `plankit.clydeford.net`, login method **Google only**,
+   **Instant Auth** on, session 30 days, policy allowing only your email with the Google
+   login method required. Copy its **Application Audience (AUD) tag** into `ACCESS_AUD` in
+   `wrangler.jsonc` and deploy again.
+2. **plankit share links…**: self-hosted, destinations `plankit.clydeford.net/s`,
+   `/manifest.webmanifest`, `/icon-192.png`, `/icon-512.png`, policy **Bypass → Everyone**.
 
 The custom domain `plankit.clydeford.net` is wired up via the `routes` entry in
 `wrangler.jsonc` (the zone must be on your Cloudflare account). Re-deploying later is just
@@ -240,13 +278,12 @@ To pick up file-content search on an existing database, run once:
 npx wrangler d1 execute plankit --remote --command "ALTER TABLE items ADD COLUMN content_text TEXT"
 ```
 
-### Scheduled cleanup + login throttling
+### Scheduled cleanup
 
 - A **daily cron** (`triggers.crons` in `wrangler.jsonc`) runs the Worker's `scheduled()`
   handler to purge expired share links and items that have sat in Trash for 30+ days.
-- **Login is rate-limited** (10 tries / 60s per IP) via a Cloudflare rate-limit binding
-  (`LOGIN_RATE_LIMIT`, declared under `unsafe.bindings`). It's optional — the Worker runs
-  fine without it (local dev needs no setup); production picks it up automatically on deploy.
+- Sign-in throttling and brute-force protection are now Google's and Cloudflare Access's
+  job, so the Worker no longer has its own login rate limit.
 
 ---
 
@@ -254,9 +291,11 @@ npx wrangler d1 execute plankit --remote --command "ALTER TABLE items ADD COLUMN
 
 No single `.env` is used by the Worker. Config lives in three places:
 
-- **Bindings** (D1, R2, assets) and **vars** (`MAX_UPLOAD_BYTES`) are in `wrangler.jsonc`.
-- **Local dev secrets** live in `.dev.vars` (gitignored — never committed).
-- **Production secrets** are pushed with `wrangler secret put` (stored encrypted).
+- **Bindings** (D1, R2, assets) and **vars** (`MAX_UPLOAD_BYTES`, `ACCESS_TEAM_DOMAIN`,
+  `ACCESS_AUD`) are in `wrangler.jsonc`. The Access values aren't secret.
+- **Local dev settings** live in `.dev.vars` (gitignored — never committed).
+- **Production secrets** are pushed with `wrangler secret put` (stored encrypted). There's
+  one: `ACCESS_EMAIL`. It's only secret because this repo is public.
 
 > The `.env` file holds API tokens for *tooling* (Wrangler / GitHub), not app secrets.
 > It's gitignored — keep it private and rotate the tokens if it's ever exposed.
@@ -273,7 +312,7 @@ plankit/
 ├── .github/workflows/ci.yml# typecheck + tests on every push and PR
 ├── src/
 │   ├── index.ts            # the Worker: routing, API, shares, R2 serving
-│   ├── auth.ts             # password hashing + signed session cookies
+│   ├── access.ts           # verifies Cloudflare Access's signed sign-in token
 │   ├── http.ts             # Content-Disposition header building
 │   └── zip.ts              # streaming ZIP writer for folder downloads
 ├── public/                 # the frontend (served as static assets)
@@ -284,12 +323,11 @@ plankit/
 │   ├── vendor/             # highlight.min.js + highlight-theme.css (vendored, not npm)
 │   ├── manifest.webmanifest, sw.js, icon-192.png, icon-512.png   # PWA
 ├── scripts/
-│   ├── setup-secrets.mjs   # one-time password + secret generator
 │   └── make-icons.mjs      # generates the PWA icons
 └── test/                   # the test suite (see "Tests" above)
     ├── setup.ts            # applies schema.sql to the test database
-    ├── helpers.ts          # login + authenticated-fetch helpers
-    └── *.test.ts           # auth, http, zip, api, md
+    ├── helpers.ts          # test Access tokens + authenticated-fetch helpers
+    └── *.test.ts           # http, zip, api, md
 ```
 
 > **Markdown safety.** Notes render to the page by *building DOM nodes* (never `innerHTML`
