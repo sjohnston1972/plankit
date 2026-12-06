@@ -35,35 +35,73 @@ function maxUpload(env: Bindings): number {
   return Number.isFinite(n) && n > 0 ? n : 25 * 1024 * 1024;
 }
 
-/** Look up a folder by name, creating it on the fly if it doesn't exist. */
+/**
+ * Look up a folder by name, creating it on the fly if it doesn't exist.
+ * Matching ignores upper/lower case, so dropping something into "inbox" lands
+ * in your existing "Inbox" instead of quietly starting a second folder.
+ */
 async function getOrCreateFolder(db: D1Database, name: string): Promise<{ id: number; name: string }> {
   const clean = name.trim();
   if (!clean) throw new Error("Folder name cannot be empty");
 
-  const existing = await db
-    .prepare("SELECT id, name FROM folders WHERE name = ?")
-    .bind(clean)
-    .first<{ id: number; name: string }>();
+  const find = () =>
+    db
+      .prepare("SELECT id, name FROM folders WHERE name = ? COLLATE NOCASE ORDER BY id LIMIT 1")
+      .bind(clean)
+      .first<{ id: number; name: string }>();
+  const existing = await find();
   if (existing) return existing;
 
   await db.prepare("INSERT OR IGNORE INTO folders (name) VALUES (?)").bind(clean).run();
-  const row = await db
-    .prepare("SELECT id, name FROM folders WHERE name = ?")
-    .bind(clean)
-    .first<{ id: number; name: string }>();
+  const row = await find();
   if (!row) throw new Error("Failed to create folder");
   return row;
 }
 
-/** Best-effort delete of an R2 object; never throws. */
-async function deleteBlob(bucket: R2Bucket, key: string | null | undefined): Promise<void> {
-  if (!key) return;
-  try {
-    await bucket.delete(key);
-  } catch {
-    /* ignore — the index row is the source of truth */
+/**
+ * Best-effort delete of many R2 objects; never throws.
+ *
+ * R2 deletes up to 1000 keys in one call. Deleting them one at a time used to
+ * cost one "subrequest" each, and a Worker invocation only gets a limited
+ * number of those, so emptying a big folder could stop half-way.
+ *
+ * Callers delete the database rows *first* and the blobs after. If a blob
+ * delete then fails, the worst case is an invisible orphan file in storage,
+ * never an item in the app whose file has vanished.
+ */
+async function deleteBlobs(
+  bucket: R2Bucket,
+  rows: { file_key?: string | null; thumb_key?: string | null }[]
+): Promise<void> {
+  const keys = rows.flatMap((r) => [r.file_key, r.thumb_key]).filter((k): k is string => !!k);
+  for (let i = 0; i < keys.length; i += 1000) {
+    try {
+      await bucket.delete(keys.slice(i, i + 1000));
+    } catch (err) {
+      console.error("R2 delete failed", err);
+    }
   }
 }
+
+type BlobKeys = { file_key: string | null; thumb_key: string | null };
+
+// The columns the frontend needs to draw an item card.
+const ITEM_COLUMNS =
+  "id, type, title, text_content, filename, mime_type, size_bytes, thumb_key, created_at, folder_id";
+
+async function itemById(db: D1Database, id: number) {
+  return db.prepare(`SELECT ${ITEM_COLUMNS} FROM items WHERE id = ?`).bind(id).first();
+}
+
+/**
+ * Read a list of item ids from a request body. D1 allows at most 100 bound
+ * parameters per query, so instead of "id IN (?, ?, ...)" the ids travel as a
+ * single JSON string and SQLite unpacks them with json_each().
+ */
+function idList(ids: unknown): number[] {
+  return Array.isArray(ids) ? ids.filter((n): n is number => Number.isInteger(n)) : [];
+}
+const IDS_IN_JSON = "id IN (SELECT value FROM json_each(?))";
 
 // A slug-safe version of a folder name for use inside R2 keys.
 function slug(s: string): string {
@@ -84,11 +122,40 @@ function isInlineSafe(mime: string): boolean {
   return /^image\/(png|jpe?g|gif|webp|avif|bmp)$/.test(m);
 }
 
-// Build a hardened Response for an R2 blob body.
-function serveBlob(
-  body: ReadableStream | null,
-  opts: { mime: string; filename: string; download: boolean; cacheControl: string }
-): Response {
+// Fetch an R2 blob and build a hardened Response for it.
+//
+// Supports HTTP "Range" requests: the browser can ask for just bytes 1000-1999
+// of a file. iPhone Safari won't play a video at all without this, and it's
+// what makes seeking in audio/video work. We also send Content-Length so
+// downloads can show a progress bar and time remaining.
+async function serveBlob(
+  bucket: R2Bucket,
+  req: Request,
+  opts: { key: string; size: number | null; mime: string; filename: string; download: boolean; cacheControl: string }
+): Promise<Response> {
+  // We need the file's total size to make sense of a range. The database
+  // records it at upload; fall back to asking R2 if it's somehow missing.
+  let total = opts.size;
+  if (total == null) {
+    const head = await bucket.head(opts.key);
+    if (!head) return Response.json({ error: "Not found" }, { status: 404 });
+    total = head.size;
+  }
+
+  const span = parseRange(req.headers.get("range"), total);
+  if (span === "unsatisfiable") {
+    return new Response("Requested range not satisfiable", {
+      status: 416,
+      headers: { "Content-Range": `bytes */${total}` },
+    });
+  }
+
+  const obj = await bucket.get(
+    opts.key,
+    span ? { range: { offset: span.start, length: span.end - span.start + 1 } } : undefined
+  );
+  if (!obj) return Response.json({ error: "Not found" }, { status: 404 });
+
   const mime = opts.mime || "application/octet-stream";
   const inline = !opts.download && isInlineSafe(mime);
   const headers: Record<string, string> = {
@@ -96,11 +163,46 @@ function serveBlob(
     "X-Content-Type-Options": "nosniff", // don't let the browser sniff a safer type into html
     "Content-Disposition": contentDisposition(inline ? "inline" : "attachment", opts.filename),
     "Cache-Control": opts.cacheControl,
+    "Accept-Ranges": "bytes",
+    ETag: obj.httpEtag,
   };
   // Anything we hand back as a download gets an extra belt: even if a browser
   // ignored the disposition, the sandbox neuters scripts/plugins.
   if (!inline) headers["Content-Security-Policy"] = "sandbox";
-  return new Response(body, { headers });
+
+  if (span) {
+    headers["Content-Range"] = `bytes ${span.start}-${span.end}/${total}`;
+    headers["Content-Length"] = String(span.end - span.start + 1);
+    return new Response(obj.body, { status: 206, headers });
+  }
+  headers["Content-Length"] = String(obj.size);
+  return new Response(obj.body, { headers });
+}
+
+/**
+ * Read a "Range: bytes=…" header. Handles the three single-range forms
+ * browsers send: "bytes=2-5", "bytes=15-" (to the end) and "bytes=-3" (the
+ * last 3 bytes). Returns null for "no usable range" (we then send the whole
+ * file, which the HTTP spec allows), or "unsatisfiable" for a range that lies
+ * entirely outside the file.
+ */
+export function parseRange(
+  header: string | null,
+  total: number
+): { start: number; end: number } | null | "unsatisfiable" {
+  if (!header) return null;
+  const m = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
+  if (!m || (m[1] === "" && m[2] === "")) return null; // malformed or multi-range
+  if (m[1] === "") {
+    const n = Number(m[2]);
+    if (n === 0 || total === 0) return "unsatisfiable";
+    return { start: Math.max(total - n, 0), end: total - 1 };
+  }
+  const start = Number(m[1]);
+  const end = m[2] === "" ? total - 1 : Math.min(Number(m[2]), total - 1);
+  if (start >= total) return "unsatisfiable";
+  if (end < start) return null;
+  return { start, end };
 }
 
 // ── indexing text-based files for search ─────────────────────────────────────
@@ -142,6 +244,8 @@ async function readForIndex(
   }
   return { body: file.stream(), text: null };
 }
+
+const MAX_SHARE_HOURS = 24 * 365;
 
 // A short, URL-safe random token for share links.
 function makeShareToken(): string {
@@ -264,7 +368,7 @@ app.post("/api/folders/:id", async (c) => {
   const clean = (name || "").trim();
   if (!clean) return c.json({ error: "Folder name required" }, 400);
 
-  const dupe = await c.env.DB.prepare("SELECT id FROM folders WHERE name = ? AND id <> ?")
+  const dupe = await c.env.DB.prepare("SELECT id FROM folders WHERE name = ? COLLATE NOCASE AND id <> ?")
     .bind(clean, id)
     .first();
   if (dupe) return c.json({ error: "A folder with that name already exists" }, 409);
@@ -277,18 +381,12 @@ app.delete("/api/folders/:id", async (c) => {
   const id = Number(c.req.param("id"));
   if (!Number.isInteger(id)) return c.json({ error: "Bad id" }, 400);
 
-  // Clean up every R2 blob belonging to this folder, then drop the rows.
-  const { results } = await c.env.DB.prepare(
-    "SELECT file_key, thumb_key FROM items WHERE folder_id = ?"
-  )
-    .bind(id)
-    .all<{ file_key: string | null; thumb_key: string | null }>();
-  for (const row of results) {
-    await deleteBlob(c.env.BUCKET, row.file_key);
-    await deleteBlob(c.env.BUCKET, row.thumb_key);
-  }
-  await c.env.DB.prepare("DELETE FROM items WHERE folder_id = ?").bind(id).run();
-  await c.env.DB.prepare("DELETE FROM folders WHERE id = ?").bind(id).run();
+  // Drop the rows (one atomic batch), then clean up their R2 blobs.
+  const [removed] = await c.env.DB.batch([
+    c.env.DB.prepare("DELETE FROM items WHERE folder_id = ? RETURNING file_key, thumb_key").bind(id),
+    c.env.DB.prepare("DELETE FROM folders WHERE id = ?").bind(id),
+  ]);
+  await deleteBlobs(c.env.BUCKET, removed.results as BlobKeys[]);
   return c.json({ ok: true });
 });
 
@@ -393,7 +491,8 @@ app.post("/api/items/text", async (c) => {
   )
     .bind(f.id, text)
     .run();
-  return c.json({ ok: true, id: res.meta.last_row_id, folder: f });
+  const id = res.meta.last_row_id;
+  return c.json({ ok: true, id, folder: f, item: await itemById(c.env.DB, id) });
 });
 
 // PWA share-target: the phone's "Share → plank-it" lands here. Stows shared
@@ -473,8 +572,11 @@ app.post("/api/items/file", async (c) => {
   let thumbKey: string | null = null;
   if (thumb instanceof File && thumb.size > 0) {
     thumbKey = `${slug(f.name)}/thumbs/${id}.jpg`;
+    // Always image/jpeg, whatever the browser claimed: thumbnails come from a
+    // canvas as JPEGs, and a client-chosen type (say text/html) would be
+    // served back from our own origin.
     await c.env.BUCKET.put(thumbKey, thumb.stream(), {
-      httpMetadata: { contentType: thumb.type || "image/jpeg" },
+      httpMetadata: { contentType: "image/jpeg" },
     });
   }
 
@@ -485,7 +587,8 @@ app.post("/api/items/file", async (c) => {
     .bind(f.id, fileKey, thumbKey, safeName, file.type || "application/octet-stream", file.size, text)
     .run();
 
-  return c.json({ ok: true, id: res.meta.last_row_id, folder: f });
+  const itemId = res.meta.last_row_id;
+  return c.json({ ok: true, id: itemId, folder: f, item: await itemById(c.env.DB, itemId) });
 });
 
 // Bulk-move items into a folder (created on the fly if needed). The blobs keep
@@ -494,14 +597,13 @@ app.post("/api/items/move", async (c) => {
   const { ids, folder } = await c.req
     .json<{ ids?: number[]; folder?: string }>()
     .catch(() => ({ ids: undefined, folder: undefined }));
-  const list = Array.isArray(ids) ? ids.filter((n) => Number.isInteger(n)) : [];
+  const list = idList(ids);
   if (!list.length) return c.json({ error: "No items selected" }, 400);
   if (!folder || !folder.trim()) return c.json({ error: "Folder required" }, 400);
 
   const f = await getOrCreateFolder(c.env.DB, folder);
-  const placeholders = list.map(() => "?").join(",");
-  await c.env.DB.prepare(`UPDATE items SET folder_id = ? WHERE id IN (${placeholders})`)
-    .bind(f.id, ...list)
+  await c.env.DB.prepare(`UPDATE items SET folder_id = ? WHERE ${IDS_IN_JSON}`)
+    .bind(f.id, JSON.stringify(list))
     .run();
   return c.json({ ok: true, folder: f, moved: list.length });
 });
@@ -509,14 +611,11 @@ app.post("/api/items/move", async (c) => {
 // Bulk soft-delete (move to trash).
 app.post("/api/items/bulk-delete", async (c) => {
   const { ids } = await c.req.json<{ ids?: number[] }>().catch(() => ({ ids: undefined }));
-  const list = Array.isArray(ids) ? ids.filter((n) => Number.isInteger(n)) : [];
+  const list = idList(ids);
   if (!list.length) return c.json({ error: "No items selected" }, 400);
 
-  const placeholders = list.map(() => "?").join(",");
-  await c.env.DB.prepare(
-    `UPDATE items SET deleted_at = datetime('now') WHERE id IN (${placeholders})`
-  )
-    .bind(...list)
+  await c.env.DB.prepare(`UPDATE items SET deleted_at = datetime('now') WHERE ${IDS_IN_JSON}`)
+    .bind(JSON.stringify(list))
     .run();
   return c.json({ ok: true, count: list.length });
 });
@@ -549,7 +648,7 @@ app.post("/api/items/:id", async (c) => {
   } else if (newText !== undefined) {
     await c.env.DB.prepare("UPDATE items SET text_content = ? WHERE id = ?").bind(newText, id).run();
   }
-  return c.json({ ok: true });
+  return c.json({ ok: true, item: await itemById(c.env.DB, id) });
 });
 
 // Delete an item. Default = soft delete (move to trash). ?purge=1 = permanent
@@ -558,19 +657,46 @@ app.delete("/api/items/:id", async (c) => {
   const id = Number(c.req.param("id"));
   if (!Number.isInteger(id)) return c.json({ error: "Bad id" }, 400);
 
-  const row = await c.env.DB.prepare("SELECT file_key, thumb_key FROM items WHERE id = ?")
-    .bind(id)
-    .first<{ file_key: string | null; thumb_key: string | null }>();
+  const row = await c.env.DB.prepare("SELECT id FROM items WHERE id = ?").bind(id).first();
   if (!row) return c.json({ error: "Not found" }, 404);
 
   if (c.req.query("purge") !== undefined) {
-    await deleteBlob(c.env.BUCKET, row.file_key);
-    await deleteBlob(c.env.BUCKET, row.thumb_key);
-    await c.env.DB.prepare("DELETE FROM items WHERE id = ?").bind(id).run();
+    const removed = await c.env.DB.prepare("DELETE FROM items WHERE id = ? RETURNING file_key, thumb_key")
+      .bind(id)
+      .all<BlobKeys>();
+    await deleteBlobs(c.env.BUCKET, removed.results);
   } else {
     await c.env.DB.prepare("UPDATE items SET deleted_at = datetime('now') WHERE id = ?").bind(id).run();
   }
   return c.json({ ok: true });
+});
+
+// Attach a thumbnail to an existing image item. Images that arrive through the
+// phone's share sheet can't get one at upload time (the Worker doesn't resize
+// images), so the browser makes one the first time it shows such an image and
+// sends it here. Multipart field: `thumbnail`.
+const MAX_THUMB_BYTES = 1024 * 1024;
+app.post("/api/items/:id/thumb", async (c) => {
+  const id = Number(c.req.param("id"));
+  if (!Number.isInteger(id)) return c.json({ error: "Bad id" }, 400);
+  const item = await c.env.DB.prepare("SELECT type, mime_type, thumb_key FROM items WHERE id = ?")
+    .bind(id)
+    .first<{ type: string; mime_type: string | null; thumb_key: string | null }>();
+  if (!item) return c.json({ error: "Not found" }, 404);
+  if (item.type !== "file" || !(item.mime_type || "").startsWith("image/")) {
+    return c.json({ error: "Only images have thumbnails" }, 400);
+  }
+
+  const form = await c.req.formData();
+  const thumb = form.get("thumbnail") as unknown;
+  if (!(thumb instanceof File) || thumb.size === 0) return c.json({ error: "Thumbnail required" }, 400);
+  if (thumb.size > MAX_THUMB_BYTES) return c.json({ error: "Thumbnail too large" }, 413);
+
+  const thumbKey = `thumbs/${id}-${crypto.randomUUID()}.jpg`;
+  await c.env.BUCKET.put(thumbKey, thumb.stream(), { httpMetadata: { contentType: "image/jpeg" } });
+  await c.env.DB.prepare("UPDATE items SET thumb_key = ? WHERE id = ?").bind(thumbKey, id).run();
+  if (item.thumb_key) await deleteBlobs(c.env.BUCKET, [{ thumb_key: item.thumb_key }]);
+  return c.json({ ok: true, thumb_key: thumbKey });
 });
 
 // Restore a trashed item.
@@ -595,14 +721,12 @@ app.get("/api/trash", async (c) => {
 
 // Empty the trash: permanently delete every trashed item and its R2 blobs.
 app.delete("/api/trash", async (c) => {
+  // RETURNING hands back exactly the rows that were deleted, so we remove the
+  // blobs of those rows and no others.
   const { results } = await c.env.DB.prepare(
-    "SELECT id, file_key, thumb_key FROM items WHERE deleted_at IS NOT NULL"
-  ).all<{ id: number; file_key: string | null; thumb_key: string | null }>();
-  for (const row of results) {
-    await deleteBlob(c.env.BUCKET, row.file_key);
-    await deleteBlob(c.env.BUCKET, row.thumb_key);
-  }
-  await c.env.DB.prepare("DELETE FROM items WHERE deleted_at IS NOT NULL").run();
+    "DELETE FROM items WHERE deleted_at IS NOT NULL RETURNING file_key, thumb_key"
+  ).all<BlobKeys>();
+  await deleteBlobs(c.env.BUCKET, results);
   return c.json({ ok: true, purged: results.length });
 });
 
@@ -619,14 +743,16 @@ app.post("/api/items/:id/share", async (c) => {
   if (!item) return c.json({ error: "Not found" }, 404);
 
   const { hours } = await c.req.json<{ hours?: number }>().catch(() => ({ hours: undefined }));
-  const h = Number(hours);
+  // 0 / absent = never expires. Otherwise 1 hour to 1 year: an absurdly large
+  // number used to overflow SQLite's date maths into NULL, i.e. "never".
+  const h = Math.min(Math.max(Math.round(Number(hours)), 1), MAX_SHARE_HOURS);
   const token = makeShareToken();
 
-  if (Number.isFinite(h) && h > 0) {
+  if (Number.isFinite(Number(hours)) && Number(hours) > 0) {
     await c.env.DB.prepare(
       "INSERT INTO shares (token, item_id, expires_at) VALUES (?, ?, datetime('now', ?))"
     )
-      .bind(token, id, `+${Math.round(h)} hours`)
+      .bind(token, id, `+${h} hours`)
       .run();
   } else {
     await c.env.DB.prepare("INSERT INTO shares (token, item_id, expires_at) VALUES (?, ?, NULL)")
@@ -667,16 +793,15 @@ app.get("/api/files/:id", async (c) => {
   const id = Number(c.req.param("id"));
   if (!Number.isInteger(id)) return c.json({ error: "Bad id" }, 400);
   const row = await c.env.DB.prepare(
-    "SELECT file_key, filename, mime_type FROM items WHERE id = ? AND type = 'file'"
+    "SELECT file_key, filename, mime_type, size_bytes FROM items WHERE id = ? AND type = 'file'"
   )
     .bind(id)
-    .first<{ file_key: string; filename: string; mime_type: string }>();
+    .first<{ file_key: string; filename: string; mime_type: string; size_bytes: number | null }>();
   if (!row?.file_key) return c.json({ error: "Not found" }, 404);
 
-  const obj = await c.env.BUCKET.get(row.file_key);
-  if (!obj) return c.json({ error: "Not found" }, 404);
-
-  return serveBlob(obj.body, {
+  return serveBlob(c.env.BUCKET, c.req.raw, {
+    key: row.file_key,
+    size: row.size_bytes,
     mime: row.mime_type,
     filename: row.filename,
     download: c.req.query("download") !== undefined,
@@ -696,7 +821,7 @@ app.get("/api/thumbs/:id", async (c) => {
   if (!obj) return c.json({ error: "Not found" }, 404);
   return new Response(obj.body, {
     headers: {
-      "Content-Type": obj.httpMetadata?.contentType || "image/jpeg",
+      "Content-Type": "image/jpeg", // never a stored, client-supplied type
       "X-Content-Type-Options": "nosniff",
       "Cache-Control": "private, max-age=86400",
     },
@@ -728,7 +853,7 @@ app.get("/s/:token", async (c) => {
   if (isExpired(share.expires_at)) return c.text("This link has expired.", 410);
 
   const item = await c.env.DB.prepare(
-    "SELECT type, title, text_content, file_key, filename, mime_type FROM items WHERE id = ? AND deleted_at IS NULL"
+    "SELECT type, title, text_content, file_key, filename, mime_type, size_bytes FROM items WHERE id = ? AND deleted_at IS NULL"
   )
     .bind(share.item_id)
     .first<{
@@ -738,6 +863,7 @@ app.get("/s/:token", async (c) => {
       file_key: string | null;
       filename: string | null;
       mime_type: string | null;
+      size_bytes: number | null;
     }>();
   if (!item) return c.text("The shared item no longer exists.", 404);
 
@@ -745,14 +871,16 @@ app.get("/s/:token", async (c) => {
     return c.html(sharedTextPage(item.title || "Shared note", item.text_content || ""));
   }
 
-  const obj = item.file_key ? await c.env.BUCKET.get(item.file_key) : null;
-  if (!obj) return c.text("File not found.", 404);
-  return serveBlob(obj.body, {
+  if (!item.file_key) return c.text("File not found.", 404);
+  const res = await serveBlob(c.env.BUCKET, c.req.raw, {
+    key: item.file_key,
+    size: item.size_bytes,
     mime: item.mime_type || "application/octet-stream",
     filename: item.filename || "file",
     download: c.req.query("download") !== undefined,
     cacheControl: "private, max-age=300",
   });
+  return res.status === 404 ? c.text("File not found.", 404) : res;
 });
 
 // Anything that isn't an /api route: hand off to static assets. The ASSETS
@@ -781,17 +909,13 @@ async function runCleanup(env: Bindings): Promise<{ shares: number; items: numbe
   ).run();
 
   const { results } = await env.DB.prepare(
-    `SELECT id, file_key, thumb_key FROM items
-     WHERE deleted_at IS NOT NULL AND deleted_at < datetime('now', ?)`
+    `DELETE FROM items
+     WHERE deleted_at IS NOT NULL AND deleted_at < datetime('now', ?)
+     RETURNING file_key, thumb_key`
   )
     .bind(`-${TRASH_TTL_DAYS} days`)
-    .all<{ id: number; file_key: string | null; thumb_key: string | null }>();
-
-  for (const row of results) {
-    await deleteBlob(env.BUCKET, row.file_key);
-    await deleteBlob(env.BUCKET, row.thumb_key);
-    await env.DB.prepare("DELETE FROM items WHERE id = ?").bind(row.id).run();
-  }
+    .all<BlobKeys>();
+  await deleteBlobs(env.BUCKET, results);
 
   return { shares: expiredShares.meta.changes ?? 0, items: results.length };
 }

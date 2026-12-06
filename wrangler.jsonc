@@ -12,6 +12,8 @@
   "name": "plankit",
   "main": "src/index.ts",
   "compatibility_date": "2026-06-01",
+  // Node.js compatibility: gives us node:zlib's fast native CRC32 for zips.
+  "compatibility_flags": ["nodejs_compat"],
 
   // Serve on the custom domain. Cloudflare creates the DNS record + TLS cert
   // automatically on deploy (clydeford.net must be a zone on this account).
