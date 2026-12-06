@@ -2,17 +2,40 @@
 //
 // State is trivial: we're either on the home view (list of folders) or inside
 // one folder (its items). The composer at the top adds text or files to a
-// folder. Everything talks to the /api/* endpoints; auth is a cookie the
-// browser sends automatically, so we just watch for 401s.
+// folder. Everything talks to the /api/* endpoints. Sign-in is Cloudflare
+// Access (Google), which the browser carries automatically; we just watch for
+// signs that the session has ended.
 
 import { renderMarkdown } from "/md.js";
 
 const $ = (sel) => document.querySelector(sel);
 const el = (tag, props = {}, ...kids) => {
-  const node = Object.assign(document.createElement(tag), props);
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    // "aria-label", "data-id" etc. are attributes, not properties.
+    if (k.includes("-") || k === "role") node.setAttribute(k, v);
+    else node[k] = v;
+  }
+  // Icon-only buttons (🗑 ✎ 🔗) need a name screen readers can announce.
+  if (tag === "button" && props.title && !props["aria-label"]) node.setAttribute("aria-label", props.title);
   for (const k of kids) node.append(k);
   return node;
 };
+
+// Make a non-button element act like one: focusable, and Enter/Space click it.
+function clickable(node, label) {
+  node.tabIndex = 0;
+  node.setAttribute("role", "button");
+  if (label) node.setAttribute("aria-label", label);
+  node.addEventListener("keydown", (e) => {
+    if (e.target !== node) return; // not when typing in something inside it
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      node.click();
+    }
+  });
+  return node;
+}
 
 const THUMB_MAX = 480; // px, longest edge of generated thumbnails
 const FILE_ICONS = {
@@ -39,6 +62,14 @@ let folderHasMore = false;
 let loadingMore = false;
 const selected = new Set();
 const PAGE_SIZE = 60;
+
+// Bumped every time the main view (home grid or search results) starts to
+// redraw. A slow response for an older search checks this and bows out
+// instead of overwriting what you're looking at now.
+let viewSeq = 0;
+
+// Upload limit, learned from /api/me at startup (falls back to 25 MB).
+let maxUploadBytes = 25 * 1024 * 1024;
 
 // ── API helpers ──────────────────────────────────────────────────────────────
 
@@ -118,7 +149,9 @@ function confirmDialog({ title, message = "", confirmLabel = "Delete", danger = 
     const onBackdrop = (e) => { if (e.target.id === "confirm") cleanup(false); };
     const onKey = (e) => {
       if (e.key === "Escape") { e.stopPropagation(); cleanup(false); }
-      if (e.key === "Enter") { e.preventDefault(); cleanup(true); }
+      // Enter means "press the focused button". Tabbing to Cancel and pressing
+      // Enter must cancel, never confirm a delete.
+      if (e.key === "Enter") { e.preventDefault(); cleanup(document.activeElement !== cancel); }
     };
     ok.addEventListener("click", onOk);
     cancel.addEventListener("click", onCancel);
@@ -202,7 +235,10 @@ document.addEventListener("keydown", (e) => {
   if (
     e.key === "Escape" &&
     !$("#folder-modal").classList.contains("hidden") &&
-    $("#confirm").classList.contains("hidden")
+    $("#confirm").classList.contains("hidden") &&
+    // Esc in an image/PDF/video preview closes just the preview (its own
+    // handler), not the folder behind it.
+    $("#lightbox").classList.contains("hidden")
   ) {
     if (state.selecting) toggleSelectMode(false); // Esc exits select mode first
     else closeFolder();
@@ -218,8 +254,9 @@ $("#search").addEventListener("input", (e) => {
   searchTimer = setTimeout(() => (q ? runSearch(q) : loadHome()), 200);
 });
 
-// Open a folder in the large modal.
-async function openFolder(id, name) {
+// Open a folder in the large modal. With focusId, scroll to that item and
+// highlight it (used by search results).
+async function openFolder(id, name, focusId = null) {
   state.openFolderId = id;
   state.openFolderName = name;
   state.trash = false;
@@ -229,6 +266,24 @@ async function openFolder(id, name) {
   $("#modal-body").innerHTML = "";
   $("#folder-modal").classList.remove("hidden");
   await loadFolder(id);
+  if (focusId != null) await focusItem(focusId);
+}
+
+// Find an item's card, loading more pages if it isn't loaded yet, then scroll
+// it into view and flash it so it's easy to spot.
+async function focusItem(id) {
+  for (let i = 0; i < 50 && folderView; i++) {
+    const card = folderView.grid.querySelector(`.card[data-id="${id}"]`);
+    if (card) {
+      card.classList.remove("collapsed");
+      card.scrollIntoView({ block: "center", behavior: "smooth" });
+      card.classList.add("flash");
+      setTimeout(() => card.classList.remove("flash"), 2000);
+      return;
+    }
+    if (!folderHasMore) return;
+    await loadPage();
+  }
 }
 
 // Open the trash in the same modal (composer hidden via .modal--trash).
@@ -262,14 +317,16 @@ function closeFolder() {
 // ── Home view (folders) ──────────────────────────────────────────────────────
 
 async function loadHome() {
+  const seq = ++viewSeq;
   const view = $("#view");
-  view.innerHTML = "";
   let data;
   try {
     data = await api("/api/folders");
   } catch {
     return;
   }
+  if (seq !== viewSeq) return; // something newer is drawing the view
+  view.innerHTML = "";
   refreshFolderDatalist(data.folders);
 
   view.append(
@@ -327,6 +384,7 @@ async function loadHome() {
     tools.append(ren, del);
     card.append(tools);
     card.addEventListener("click", () => openFolder(f.id, f.name));
+    clickable(card, `Open folder ${f.name}, ${f.item_count} item${f.item_count === 1 ? "" : "s"}`);
     grid.append(card);
   }
   view.append(grid);
@@ -379,6 +437,7 @@ function renameFolder(card, f) {
 // ── Search results ───────────────────────────────────────────────────────────
 
 async function runSearch(q) {
+  const seq = ++viewSeq;
   const view = $("#view");
   let data;
   try {
@@ -386,6 +445,7 @@ async function runSearch(q) {
   } catch {
     return;
   }
+  if (seq !== viewSeq) return; // you've typed more since; a newer search owns the view
   view.innerHTML = "";
   view.append(
     el(
@@ -421,7 +481,8 @@ function renderResult(item) {
     info,
     el("div", { className: "trash-meta muted", textContent: when(item.created_at) })
   );
-  row.addEventListener("click", () => openFolder(item.folder_id, item.folder_name));
+  row.addEventListener("click", () => openFolder(item.folder_id, item.folder_name, item.id));
+  clickable(row, `${label}, in ${item.folder_name}`);
   return row;
 }
 
@@ -479,19 +540,80 @@ async function loadPage() {
     loadingMore = false;
     return;
   }
+  if (!folderView) { loadingMore = false; return; } // folder closed meanwhile
   folderOffset += data.items.length;
   folderHasMore = data.hasMore;
   folderItems.push(...data.items);
   for (const item of data.items) folderView.grid.append(renderItem(item));
 
+  updateFolderMeta();
+  if (!folderHasMore) folderView.sentinel.remove();
+  loadingMore = false;
+}
+
+// Recompute everything derived from the loaded items: the gallery list, the
+// "N items" heading, the download button and the empty message.
+function updateFolderMeta() {
+  if (!folderView) return;
   currentImages = folderItems.filter((i) => i.type === "file" && (i.mime_type || "").startsWith("image/"));
   folderView.h2.textContent = `${folderItems.length}${folderHasMore ? "+" : ""} item${
     folderItems.length === 1 ? "" : "s"
   }`;
   folderView.dl.classList.toggle("hidden", !folderItems.some((i) => i.type === "file"));
   folderView.empty.classList.toggle("hidden", folderItems.length > 0);
-  if (!folderHasMore) folderView.sentinel.remove();
-  loadingMore = false;
+}
+
+// ── Updating the open folder in place ────────────────────────────────────────
+// Instead of reloading the whole folder after every change (which jumped you
+// back to the top and dropped any extra pages you'd scrolled through), these
+// patch the grid and keep the paging offset honest: the server pages by
+// position, so if a card leaves, the next page must start one row earlier.
+
+function isOpenFolder(folderId) {
+  return !!folderView && !state.trash && folderView.id === folderId;
+}
+
+// A new item arrived in the open folder: it's the newest, so it goes first.
+function prependItem(item) {
+  if (!folderView) return;
+  folderItems.unshift(item);
+  folderOffset++;
+  folderView.grid.prepend(renderItem(item));
+  updateFolderMeta();
+}
+
+// Take an item's card out of the grid. Returns a function that puts it back
+// exactly where it was (used by Undo).
+function removeItemLocally(id) {
+  if (!folderView) return () => {};
+  const card = folderView.grid.querySelector(`.card[data-id="${id}"]`);
+  const idx = folderItems.findIndex((i) => i.id === id);
+  if (idx < 0 || !card) return () => {};
+  const item = folderItems[idx];
+  const next = card.nextSibling;
+  const view = folderView;
+  card.remove();
+  folderItems.splice(idx, 1);
+  folderOffset = Math.max(0, folderOffset - 1);
+  selected.delete(id);
+  updateFolderMeta();
+  return () => {
+    if (folderView !== view) return; // you've moved on to another folder
+    folderItems.splice(Math.min(idx, folderItems.length), 0, item);
+    folderOffset++;
+    view.grid.insertBefore(card, next && next.parentNode === view.grid ? next : null);
+    updateFolderMeta();
+  };
+}
+
+// An item changed (e.g. edited): redraw just its card.
+function replaceItemLocally(item) {
+  if (!folderView) return;
+  const card = folderView.grid.querySelector(`.card[data-id="${item.id}"]`);
+  const idx = folderItems.findIndex((i) => i.id === item.id);
+  if (idx >= 0) folderItems[idx] = item;
+  if (card) card.replaceWith(renderItem(item));
+  updateFolderMeta();
 }
 
 // Load more pages automatically as the sentinel scrolls into view.
@@ -593,9 +715,8 @@ async function trashSelected() {
       body: JSON.stringify({ ids }),
     });
     toast(`Moved ${ids.length} to trash`);
-    const id = folderView.id;
     toggleSelectMode(false);
-    await loadFolder(id);
+    for (const id of ids) removeItemLocally(id);
   } catch (err) {
     toast(err.message, true);
   }
@@ -617,24 +738,24 @@ async function moveSelected() {
   });
   if (!dest) return;
   try {
-    await api("/api/items/move", {
+    const res = await api("/api/items/move", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ ids, folder: dest }),
     });
     toast(`Moved ${ids.length} to “${dest}”`);
-    const id = folderView.id;
     toggleSelectMode(false);
-    await loadFolder(id);
+    // Moving into the folder you're already in (any case) changes nothing.
+    if (!isOpenFolder(res.folder.id)) for (const id of ids) removeItemLocally(id);
   } catch (err) {
     toast(err.message, true);
   }
 }
 
 // A styled text prompt (replacement for window.prompt). Returns Promise<string|null>.
-function promptDialog({ title, label = "", placeholder = "", confirmLabel = "OK", options = [] }) {
+function promptDialog({ title, label = "", placeholder = "", confirmLabel = "OK", options = [], value = "" }) {
   return new Promise((resolve) => {
-    const input = el("input", { className: "prompt-input", type: "text", placeholder });
+    const input = el("input", { className: "prompt-input", type: "text", placeholder, value });
     const card = el("div", { className: "confirm-card" }, el("h3", { textContent: title }));
     if (label) card.append(el("p", { className: "muted", textContent: label }));
     if (options.length) {
@@ -649,7 +770,7 @@ function promptDialog({ title, label = "", placeholder = "", confirmLabel = "OK"
 
     const overlay = el("div", { className: "confirm" }, card);
     document.body.append(overlay);
-    setTimeout(() => input.focus(), 0);
+    setTimeout(() => { input.focus(); input.select(); }, 0);
 
     const finish = (val) => {
       overlay.remove();
@@ -662,7 +783,11 @@ function promptDialog({ title, label = "", placeholder = "", confirmLabel = "OK"
     overlay.addEventListener("click", (e) => { if (e.target === overlay) finish(null); });
     const onKey = (e) => {
       if (e.key === "Escape") { e.stopPropagation(); finish(null); }
-      if (e.key === "Enter") { e.preventDefault(); submit(); }
+      if (e.key === "Enter") {
+        e.preventDefault();
+        if (document.activeElement === cancel) finish(null);
+        else submit();
+      }
     };
     document.addEventListener("keydown", onKey, true);
   });
@@ -684,7 +809,7 @@ function highlightWithin(root) {
 }
 
 function renderItem(item) {
-  const card = el("div", { className: "card" });
+  const card = el("div", { className: "card", "data-id": String(item.id) });
   card._item = item; // used by select-mode click handling
   const tools = el("div", { className: "card-tools" });
 
@@ -699,7 +824,12 @@ function renderItem(item) {
     const caret = el("span", { className: "caret", textContent: "▾" });
     const titleEl = el("div", { className: "text-title", textContent: textTitle(item) });
     const head = el("div", { className: "text-head" }, caret, titleEl);
-    head.addEventListener("click", () => card.classList.toggle("collapsed"));
+    head.addEventListener("click", () => {
+      card.classList.toggle("collapsed");
+      head.setAttribute("aria-expanded", String(!card.classList.contains("collapsed")));
+    });
+    clickable(head, `${textTitle(item)}: show or hide`);
+    head.setAttribute("aria-expanded", "true");
 
     const body = el("div", { className: "text-body" });
     body.appendChild(renderMarkdown(item.text_content || ""));
@@ -732,6 +862,11 @@ function renderItem(item) {
         const idx = currentImages.findIndex((x) => x.id === item.id);
         openImageGallery(currentImages.length ? currentImages : [item], idx < 0 ? 0 : idx);
       });
+      clickable(img, `View ${item.filename}`);
+      // No thumbnail yet (it came in via the phone's share sheet): once the
+      // full image has loaded, shrink it here and save a thumbnail, so next
+      // time the grid loads a few KB instead of the whole photo.
+      if (!item.thumb_key) img.addEventListener("load", () => backfillThumbnail(item, img), { once: true });
       card.append(img);
     } else {
       const face = el("div", { className: "file-face", textContent: iconFor(item.filename) });
@@ -740,6 +875,7 @@ function renderItem(item) {
       else if (mime.startsWith("audio/")) face.addEventListener("click", () => openAudio(item));
       else if (mime.startsWith("video/")) face.addEventListener("click", () => openVideo(item));
       else face.addEventListener("click", () => downloadFile(item.id));
+      clickable(face, `Open ${item.filename}`);
       card.append(face);
     }
     card.append(
@@ -763,13 +899,13 @@ function renderItem(item) {
     e.stopPropagation();
     try {
       await api(`/api/items/${item.id}`, { method: "DELETE" }); // soft delete → trash
-      card.remove();
+      const putBack = removeItemLocally(item.id);
       toast("Moved to trash", {
         actionLabel: "Undo",
         onAction: async () => {
           try {
             await api(`/api/items/${item.id}/restore`, { method: "POST" });
-            await refreshCurrentView();
+            putBack();
           } catch (err) {
             toast(err.message, true);
           }
@@ -912,17 +1048,17 @@ function enterTextEdit(card, item) {
   card.append(el("div", { className: "text-editor" }, nameInput, textArea, actions));
   textArea.focus();
 
-  cancel.addEventListener("click", () => refreshCurrentView());
+  cancel.addEventListener("click", () => card.replaceWith(renderItem(item)));
   save.addEventListener("click", async () => {
     if (!textArea.value.trim()) return toast("Text can't be empty", true);
     try {
-      await api(`/api/items/${item.id}`, {
+      const res = await api(`/api/items/${item.id}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ title: nameInput.value, text: textArea.value }),
       });
       toast("Saved");
-      await refreshCurrentView();
+      replaceItemLocally(res.item || { ...item, title: nameInput.value.trim() || null, text_content: textArea.value });
     } catch (err) {
       toast(err.message, true);
     }
@@ -944,7 +1080,12 @@ function downloadFile(id) {
 // ── Composer: add text + upload files ────────────────────────────────────────
 
 function currentFolderName() {
-  return (state.openFolderId ? state.openFolderName : $("#composer-folder").value).trim();
+  if (state.openFolderId) return state.openFolderName.trim();
+  // In the Trash view there's no folder to add to. (Falling back to the top
+  // composer's box here used to send drops into whatever folder was named
+  // there, unseen.) Uploads will ask instead.
+  if (state.trash) return "";
+  return $("#composer-folder").value.trim();
 }
 
 // The active text box is the modal's when a folder is open, else the top one.
@@ -967,14 +1108,15 @@ async function addText() {
   if (!folder) return toast("Name a folder first", true);
   if (!text.trim()) return toast("Nothing to add", true);
   try {
-    await api("/api/items/text", {
+    const res = await api("/api/items/text", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ folder, text }),
     });
     ta.value = "";
     toast("Text added");
-    await refreshCurrentView();
+    if (res.item && isOpenFolder(res.folder.id)) prependItem(res.item);
+    else await refreshCurrentView();
   } catch (err) {
     toast(err.message, true);
   }
@@ -991,28 +1133,143 @@ $("#file-input").addEventListener("change", (e) => {
   e.target.value = "";
 });
 
+const UPLOAD_PARALLEL = 3;
+
+// Upload files into the current folder, or (if none is named) ask which one.
+// Each file gets a row in the upload panel with its own progress bar.
 async function uploadFiles(files) {
-  const folder = currentFolderName();
-  if (!folder) return toast("Name a folder first", true);
   if (!files.length) return;
+  let folder = currentFolderName();
+  if (!folder) {
+    // Dropped/pasted with no folder named: ask rather than throw them away.
+    let options = [];
+    try { options = (await api("/api/folders")).folders.map((f) => f.name); } catch {}
+    folder = await promptDialog({
+      title: `Upload ${files.length} file${files.length === 1 ? "" : "s"} to…`,
+      label: "Pick a folder (existing or new).",
+      placeholder: "Folder…",
+      confirmLabel: "Upload",
+      options,
+      value: "Inbox",
+    });
+    if (!folder) return toast("Upload cancelled");
+  }
+
+  // Too big? Say so now, instead of after uploading 30 MB over mobile data.
+  const limitMb = Math.round(maxUploadBytes / 1024 / 1024);
+  const queue = [];
+  for (const file of files) {
+    if (file.size > maxUploadBytes) toast(`${file.name} is too large (max ${limitMb} MB)`, true);
+    else queue.push({ file, row: uploadRow(file) });
+  }
+  if (!queue.length) return;
 
   let ok = 0;
-  for (const file of files) {
-    try {
-      const form = new FormData();
-      form.append("folder", folder);
-      form.append("file", file);
-      const thumb = await makeThumbnail(file);
-      if (thumb) form.append("thumbnail", thumb, "thumb.jpg");
-      await api("/api/items/file", { method: "POST", body: form });
-      ok++;
-    } catch (err) {
-      toast(`${file.name}: ${err.message}`, true);
+  let touchedOtherFolder = false;
+  const worker = async () => {
+    for (let job = queue.shift(); job; job = queue.shift()) {
+      try {
+        const form = new FormData();
+        form.append("folder", folder);
+        form.append("file", job.file);
+        const thumb = await makeThumbnail(job.file);
+        if (thumb) form.append("thumbnail", thumb, "thumb.jpg");
+        const res = await uploadWithProgress(form, (frac) => job.row.progress(frac));
+        job.row.done();
+        ok++;
+        if (res.item && isOpenFolder(res.folder.id)) prependItem(res.item);
+        else touchedOtherFolder = true;
+      } catch (err) {
+        job.row.fail(err.message);
+        if (err instanceof SignedOut || err instanceof Offline) return;
+      }
     }
-  }
+  };
+  await Promise.all(Array.from({ length: UPLOAD_PARALLEL }, worker));
+
   if (ok) {
-    toast(`Uploaded ${ok} file${ok === 1 ? "" : "s"}`);
-    await refreshCurrentView();
+    toast(`Uploaded ${ok} file${ok === 1 ? "" : "s"}${folder !== currentFolderName() ? ` to “${folder}”` : ""}`);
+    if (touchedOtherFolder && !state.trash && !state.openFolderId) await loadHome();
+    if (state.trash) await loadTrash();
+  }
+}
+
+// POST a form with XMLHttpRequest, because (unlike fetch) it reports upload
+// progress. Resolves with the JSON response; rejects with a readable error.
+function uploadWithProgress(form, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "/api/items/file");
+    xhr.responseType = "json";
+    xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded / e.total); };
+    xhr.onload = () => {
+      const data = xhr.response || {};
+      if (xhr.status === 401 || xhr.status === 403) { showGate("signed-out"); return reject(new SignedOut()); }
+      if (xhr.status >= 200 && xhr.status < 300) return resolve(data);
+      reject(new Error(data.error || `Upload failed (${xhr.status})`));
+    };
+    // Status 0 = the request never completed: no network, or Access
+    // redirected it to Google because the session ended.
+    xhr.onerror = () => {
+      if (!navigator.onLine) { showGate("offline"); return reject(new Offline()); }
+      api("/api/me").then(
+        () => reject(new Error("Upload failed — network error")),
+        (err) => reject(err)
+      );
+    };
+    xhr.send(form);
+  });
+}
+
+// One row in the floating upload panel.
+function uploadRow(file) {
+  const panel = $("#uploads");
+  panel.classList.remove("hidden");
+  const bar = el("div", { className: "up-bar" });
+  const status = el("span", { className: "up-status", textContent: "Waiting…" });
+  const row = el(
+    "div",
+    { className: "up-row" },
+    el("div", { className: "up-top" }, el("span", { className: "up-name", textContent: file.name }), status),
+    el("div", { className: "up-track", role: "progressbar", "aria-label": `Uploading ${file.name}` }, bar)
+  );
+  panel.append(row);
+  const finish = (cls, text) => {
+    row.classList.add(cls);
+    status.textContent = text;
+    setTimeout(() => {
+      row.remove();
+      if (!panel.children.length) panel.classList.add("hidden");
+    }, cls === "up-failed" ? 6000 : 1500);
+  };
+  return {
+    progress(frac) {
+      const pct = Math.round(frac * 100);
+      bar.style.width = `${pct}%`;
+      status.textContent = pct < 100 ? `${pct}%` : "Saving…";
+    },
+    done: () => { bar.style.width = "100%"; finish("up-done", "Done"); },
+    fail: (msg) => finish("up-failed", msg),
+  };
+}
+
+// Make and save a thumbnail for an image that doesn't have one yet (see
+// renderItem). Best-effort and silent: if anything fails, the grid simply
+// keeps showing the full image as before.
+const thumbBackfilled = new Set();
+async function backfillThumbnail(item, img) {
+  if (item.thumb_key || thumbBackfilled.has(item.id)) return;
+  if ((item.mime_type || "") === "image/svg+xml") return;
+  thumbBackfilled.add(item.id);
+  try {
+    const blob = await thumbnailFromSource(img, img.naturalWidth, img.naturalHeight);
+    if (!blob) return;
+    const form = new FormData();
+    form.append("thumbnail", blob, "thumb.jpg");
+    const res = await api(`/api/items/${item.id}/thumb`, { method: "POST", body: form });
+    item.thumb_key = res.thumb_key;
+  } catch {
+    /* not important enough to bother you about */
   }
 }
 
@@ -1021,16 +1278,24 @@ async function makeThumbnail(file) {
   if (!file.type.startsWith("image/")) return null;
   try {
     const bitmap = await createImageBitmap(file);
-    const scale = Math.min(1, THUMB_MAX / Math.max(bitmap.width, bitmap.height));
-    const w = Math.round(bitmap.width * scale);
-    const h = Math.round(bitmap.height * scale);
-    const canvas = el("canvas", { width: w, height: h });
-    canvas.getContext("2d").drawImage(bitmap, 0, 0, w, h);
+    const blob = await thumbnailFromSource(bitmap, bitmap.width, bitmap.height);
     bitmap.close?.();
-    return await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.82));
+    return blob;
   } catch {
     return null; // if the browser can't decode it, just skip the thumbnail
   }
+}
+
+// Draw any image source (a decoded file, or an <img> on the page) scaled
+// down to THUMB_MAX on its longest edge, and encode it as a JPEG.
+async function thumbnailFromSource(source, width, height) {
+  if (!width || !height) return null;
+  const scale = Math.min(1, THUMB_MAX / Math.max(width, height));
+  const w = Math.max(1, Math.round(width * scale));
+  const h = Math.max(1, Math.round(height * scale));
+  const canvas = el("canvas", { width: w, height: h });
+  canvas.getContext("2d").drawImage(source, 0, 0, w, h);
+  return new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.82));
 }
 
 async function refreshCurrentView() {
@@ -1272,7 +1537,10 @@ function when(iso) {
   // D1 stores UTC "YYYY-MM-DD HH:MM:SS"; show a friendly local date.
   const d = new Date((iso || "").replace(" ", "T") + "Z");
   if (isNaN(d)) return iso || "";
-  return d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  const opts = { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" };
+  // Only spell out the year when it isn't this year, to keep cards tidy.
+  if (d.getFullYear() !== new Date().getFullYear()) opts.year = "numeric";
+  return d.toLocaleString(undefined, opts);
 }
 
 // ── Boot ───────────────────────────────────────────────────────────────────
@@ -1305,7 +1573,8 @@ function reportShareOutcome() {
 
 (async function boot() {
   try {
-    await api("/api/me");
+    const me = await api("/api/me");
+    if (me.maxUploadBytes) maxUploadBytes = me.maxUploadBytes;
   } catch {
     // api() has already shown the right gate (signed out / offline). Anything
     // else is unexpected: say so rather than showing an empty app.

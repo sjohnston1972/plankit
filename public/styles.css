@@ -819,3 +819,48 @@ input, textarea { font: inherit; color: var(--text); }
   font: inherit;
 }
 .prompt-input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+
+/* ── Upload progress panel ─────────────────────────────────────────────── */
+.uploads {
+  position: fixed;
+  right: max(16px, env(safe-area-inset-right));
+  bottom: max(16px, env(safe-area-inset-bottom));
+  z-index: 90;
+  width: min(340px, calc(100vw - 32px));
+  max-height: 50vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+}
+.up-row { display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.up-top { display: flex; justify-content: space-between; gap: 10px; }
+.up-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.up-status { color: var(--muted); flex-shrink: 0; }
+.up-track { height: 6px; border-radius: 99px; background: var(--border); overflow: hidden; }
+.up-bar { height: 100%; width: 0; background: var(--accent); transition: width .15s ease; }
+.up-done .up-status { color: var(--accent); }
+.up-failed .up-status { color: var(--danger); white-space: normal; text-align: right; }
+.up-failed .up-bar { background: var(--danger); }
+
+/* ── "Here it is" highlight when jumping to a search result ────────────── */
+.card.flash {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+  animation: flash 1.8s ease-out;
+}
+@keyframes flash {
+  0%, 30% { box-shadow: 0 0 0 8px var(--accent-soft); }
+  100% { box-shadow: none; }
+}
+
+/* Visible keyboard focus for things that act as buttons. */
+[role="button"]:focus-visible, .btn:focus-visible, .icon-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}

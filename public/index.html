@@ -140,10 +140,15 @@
       </div>
     </div>
 
-    <!-- Toasts -->
-    <div id="toasts" class="toasts"></div>
+    <!-- Upload progress (one row per file) -->
+    <div id="uploads" class="uploads hidden" aria-live="polite" aria-label="Uploads"></div>
 
-    <script src="/vendor/highlight.min.js"></script>
+    <!-- Toasts -->
+    <div id="toasts" class="toasts" aria-live="polite"></div>
+
+    <!-- defer: download in parallel, run after the page is parsed, so this
+         125 KB syntax highlighter no longer holds up the first paint. -->
+    <script src="/vendor/highlight.min.js" defer></script>
     <script src="/app.js" type="module"></script>
   </body>
 </html>

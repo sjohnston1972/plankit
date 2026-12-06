@@ -335,7 +335,9 @@ app.use("/api/*", async (c, next) => {
 // Access let us in; it also confirms the Worker accepted the token.
 app.get("/api/me", (c) => {
   c.header("Cache-Control", "no-store");
-  return c.json({ authenticated: true });
+  // maxUploadBytes lets the browser refuse an oversized file *before*
+  // spending your mobile data uploading it.
+  return c.json({ authenticated: true, maxUploadBytes: maxUpload(c.env) });
 });
 
 // ── folders ──────────────────────────────────────────────────────────────────
