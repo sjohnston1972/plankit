@@ -15,8 +15,8 @@
     "hono": "^4.6.14"
   },
   "devDependencies": {
-    "@cloudflare/vitest-pool-workers": "^0.21.3",
-    "@cloudflare/workers-types": "^4.20241218.0",
+    "@cloudflare/vitest-pool-workers": "^0.23.0",
+    "@cloudflare/workers-types": "^5.20261203.1",
     "typescript": "^5.7.2",
     "vitest": "^4.1.10",
     "wrangler": "^4.101.0"
