@@ -184,8 +184,10 @@ Local dev uses an on-disk fake D1 + R2 (nothing touches your real Cloudflare acc
 and reads settings from `.dev.vars`.
 
 > **Signing in locally.** There's no Cloudflare Access in front of `wrangler dev`, so
-> `DEV_ACCESS_BYPASS=1` lets requests to `localhost` / `127.0.0.1` through as you. The
-> Worker ignores it for any other hostname, so even if it were set in production it
+> `DEV_ACCESS_BYPASS=1` lets requests from your own machine through as you. The Worker
+> only honours it when the client IP (`CF-Connecting-IP`) is the loopback address,
+> which is what `wrangler dev` sends. In production Cloudflare always sets that header
+> to the real visitor's IP, so even if the variable were set there by mistake it
 > couldn't open the live site. A test proves exactly that.
 
 ---

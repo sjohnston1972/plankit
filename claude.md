@@ -46,7 +46,7 @@ There is no single `.env` file in a Worker. Config is split into three places:
 - **Bindings** (the D1 database and R2 bucket) and non-secret vars (`ACCESS_TEAM_DOMAIN`,
   `ACCESS_AUD`) are declared in **`wrangler.jsonc`**, not in code.
 - **Local dev settings** go in **`.dev.vars`** (must be gitignored): `DEV_ACCESS_BYPASS=1`
-  (only honoured on localhost) and `ACCESS_EMAIL`.
+  (only honoured for requests from this machine) and `ACCESS_EMAIL`.
 - **Production secrets** are pushed up with **`wrangler secret put`**.
 
 Secrets this app needs: `ACCESS_EMAIL` (secret only because the repo is public).

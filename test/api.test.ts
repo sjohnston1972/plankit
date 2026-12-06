@@ -42,7 +42,7 @@ describe("authentication (Cloudflare Access token)", () => {
   it("lets a valid Access token in", async () => {
     const res = await authed(auth, "/api/me");
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ authenticated: true });
+    expect(await res.json()).toEqual({ authenticated: true, maxUploadBytes: 1024 });
   });
 
   it("locks every /api route when there is no token", async () => {
@@ -85,12 +85,15 @@ describe("authentication (Cloudflare Access token)", () => {
     expect((await authed(`${h}.${forged}.${s}`, "/api/folders")).status).toBe(401);
   });
 
-  it("only honours the local-dev bypass on localhost", async () => {
-    // DEV_ACCESS_BYPASS is "1" in the test config: on any real hostname it
-    // must do nothing...
+  it("only honours the local-dev bypass for a loopback client", async () => {
+    // DEV_ACCESS_BYPASS is "1" in the test config. From a real visitor's IP
+    // (which Cloudflare always sets in production) it must do nothing...
+    expect((await anon("/api/folders", { headers: { "CF-Connecting-IP": "203.0.113.9" } })).status).toBe(401);
     expect((await anon("/api/folders")).status).toBe(401);
-    // ...while on localhost it stands in for Access.
-    const local = await SELF.fetch("http://localhost/api/me");
+    // ...even on a localhost URL...
+    expect((await SELF.fetch("http://localhost/api/me")).status).toBe(401);
+    // ...while from this machine (what wrangler dev sends) it stands in for Access.
+    const local = await anon("/api/me", { headers: { "CF-Connecting-IP": "127.0.0.1" } });
     expect(local.status).toBe(200);
   });
 

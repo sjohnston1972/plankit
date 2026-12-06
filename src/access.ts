@@ -20,8 +20,9 @@ export interface AccessEnv {
   ACCESS_AUD: string; // the Access application's audience tag
   ACCESS_EMAIL: string; // the one email allowed in (a secret: the repo is public)
   // Local development only: there is no Access in front of `wrangler dev`, so
-  // setting this to "1" in .dev.vars lets requests to localhost through. It is
-  // ignored for any other hostname, so it can never open up production.
+  // setting this to "1" in .dev.vars lets requests from this machine through.
+  // It only applies when the client's IP is the loopback address, which can
+  // never be true in production (see identify below).
   DEV_ACCESS_BYPASS?: string;
 }
 
@@ -145,14 +146,21 @@ export async function verifyAccessJwt(env: AccessEnv, token: string | null | und
 /** The header Cloudflare Access puts its signed token in. */
 export const ACCESS_HEADER = "Cf-Access-Jwt-Assertion";
 
+const LOOPBACK = new Set(["127.0.0.1", "::1"]);
+
 /**
  * Who is making this request? Returns their email, or null if not signed in.
- * Honours DEV_ACCESS_BYPASS only for localhost (see AccessEnv above).
+ *
+ * DEV_ACCESS_BYPASS is honoured only when CF-Connecting-IP is a loopback
+ * address. `wrangler dev` sets that header to 127.0.0.1. In production,
+ * Cloudflare's edge always overwrites it with the real visitor's IP, which
+ * can't be loopback, so even if the variable were set by mistake it couldn't
+ * open the live site. (The hostname is no use as a signal: wrangler dev
+ * rewrites it to the production domain.)
  */
 export async function identify(env: AccessEnv, req: Request): Promise<string | null> {
-  if (env.DEV_ACCESS_BYPASS === "1") {
-    const host = new URL(req.url).hostname;
-    if (host === "localhost" || host === "127.0.0.1") return env.ACCESS_EMAIL || "dev@localhost";
+  if (env.DEV_ACCESS_BYPASS === "1" && LOOPBACK.has(req.headers.get("cf-connecting-ip") ?? "")) {
+    return env.ACCESS_EMAIL || "dev@localhost";
   }
   return verifyAccessJwt(env, req.headers.get(ACCESS_HEADER));
 }
