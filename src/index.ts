@@ -364,7 +364,7 @@ app.get("/api/folders", async (c) => {
          SELECT folder_id, id,
                 ROW_NUMBER() OVER (PARTITION BY folder_id ORDER BY created_at DESC, id DESC) AS n
          FROM items
-         WHERE deleted_at IS NULL AND thumb_key IS NOT NULL
+         WHERE deleted_at IS NULL AND thumb_key IS NOT NULL AND mime_type LIKE 'image/%'
        )
        WHERE n <= ?
        ORDER BY folder_id, n`

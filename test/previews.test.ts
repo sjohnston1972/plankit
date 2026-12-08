@@ -37,11 +37,11 @@ describe("folder previews", () => {
     expect((await folderNamed("Holiday")).previews).toEqual([ids[3], ids[2], ids[1]]);
   });
 
-  it("skips files without a thumbnail and items in the trash", async () => {
+  it("skips non-pictures, files without a thumbnail and items in the trash", async () => {
     const kept = await upload("Mixed", jpeg("kept.jpg"), true);
     const binned = await upload("Mixed", jpeg("binned.jpg"), true);
     await upload("Mixed", jpeg("no-thumb.jpg"), false);
-    await upload("Mixed", new File(["%PDF"], "doc.pdf", { type: "application/pdf" }), false);
+    await upload("Mixed", new File(["%PDF"], "doc.pdf", { type: "application/pdf" }), true);
     await authed(auth, `/api/items/${binned}`, { method: "DELETE" });
     expect((await folderNamed("Mixed")).previews).toEqual([kept]);
   });
