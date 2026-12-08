@@ -314,7 +314,7 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { outline: non
 }
 .section-title {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
   margin: 40px 2px 18px;
@@ -506,6 +506,12 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { outline: non
   outline: 2px solid var(--accent-ink);
   outline-offset: -2px;
 }
+
+/* A new, still-empty drawer while you name it. */
+.folder-card--new { cursor: default; border-color: var(--accent); }
+.label-holder .rename-input::placeholder { color: var(--paper-ink); opacity: 0.45; }
+.fmeta--hint { justify-content: center; text-align: center; }
+.new-folder-btn { padding: 7px 14px 7px 11px; min-height: 36px; }
 
 /* ── Item grid (inside a folder) ───────────────────────────────────────── */
 .grid-items {

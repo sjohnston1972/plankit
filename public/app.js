@@ -332,21 +332,24 @@ async function loadHome() {
   view.innerHTML = "";
   refreshFolderDatalist(data.folders);
 
+  const grid = el("div", { className: "grid-folders" });
+  const newBtn = el("button", { className: "btn btn--ghost new-folder-btn" }, icon("plus", 17), el("span", { textContent: "New folder" }));
+  newBtn.addEventListener("click", () => newFolder(grid, data.folders));
   view.append(
-    el("div", { className: "section-title" }, el("h2", { textContent: "Folders" }))
+    el("div", { className: "section-title" }, el("h2", { textContent: "Folders" }), newBtn)
   );
 
   if (!data.folders.length) {
     view.append(
       el("div", {
         className: "empty",
-        textContent: "Nothing planked yet. Name a folder above, then add some text or drop in a file.",
-      })
+        textContent: "No folders yet. Use New folder to make one, or type a folder name above as you add something.",
+      }),
+      grid
     );
     return;
   }
 
-  const grid = el("div", { className: "grid-folders" });
   for (const f of data.folders) {
     // Each folder is drawn as a drawer front: a recess along the top where its
     // newest pictures stand up (or a few sheets of paper if it only holds
@@ -422,6 +425,65 @@ function refreshFolderDatalist(folders) {
 }
 
 // Inline-rename a folder by swapping its name label for an input.
+// "New folder": an empty drawer appears at the front of the grid with its
+// label ready to type on. Enter (or tapping away) makes the folder and opens
+// it, so you can put things straight in; Escape, or leaving it blank, cancels.
+function newFolder(grid, folders) {
+  const existingCard = grid.querySelector(".folder-card--new");
+  if (existingCard) return existingCard.querySelector("input").focus();
+  $("#view .empty")?.remove();
+
+  const input = el("input", {
+    className: "rename-input",
+    placeholder: "Folder name",
+    "aria-label": "New folder name",
+    enterKeyHint: "done",
+    autocomplete: "off",
+  });
+  const card = el(
+    "div",
+    { className: "folder-card folder-card--new" },
+    el("div", { className: "drawer-recess", "aria-hidden": "true" }),
+    el(
+      "div",
+      { className: "drawer-face" },
+      el("div", { className: "label-holder" }, input),
+      el("span", { className: "pull", "aria-hidden": "true" }),
+      el("div", { className: "fmeta fmeta--hint", textContent: "Type a name, then press Enter" })
+    )
+  );
+  grid.prepend(card);
+  input.focus();
+
+  let done = false;
+  const commit = async () => {
+    if (done) return;
+    done = true;
+    const name = input.value.trim();
+    if (!name) return loadHome();
+    const already = folders.find((f) => f.name.toLowerCase() === name.toLowerCase());
+    try {
+      const { folder } = await api("/api/folders", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name }),
+      });
+      toast(already ? `You already have a folder called “${folder.name}”` : "Folder created");
+      await loadHome();
+      openFolder(folder.id, folder.name);
+    } catch (err) {
+      toast(err.message, true);
+      loadHome();
+    }
+  };
+
+  input.addEventListener("blur", commit);
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") commit();
+    if (e.key === "Escape") { done = true; loadHome(); }
+  });
+}
+
 function renameFolder(card, f) {
   const nameEl = card.querySelector(".fname");
   if (!nameEl || card.querySelector(".rename-input")) return;

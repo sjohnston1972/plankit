@@ -17,8 +17,10 @@ hosted entirely on Cloudflare.
 
 ## What it does
 
-- **Folders** — created on the fly: drop content into a folder name that doesn't exist
-  and it's made for you. Rename or delete them anytime.
+- **Folders** — press **New folder** next to the Folders heading: a blank drawer appears,
+  you type its name on the label, press Enter, and the new folder opens ready to fill.
+  (Typing a new folder name in the box at the top as you add something also makes one.)
+  Rename or delete them anytime.
 - **Text notes** — paste or type anything. Each note can be **named**, **edited**, and
   **collapsed**, and renders as **Markdown** (headings, lists, links, quotes) with
   **syntax-highlighted** fenced code blocks. Editing shows the raw source; plain notes
