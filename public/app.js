@@ -7,6 +7,7 @@
 // signs that the session has ended.
 
 import { renderMarkdown } from "/md.js";
+import { icon } from "/icons.js";
 
 const $ = (sel) => document.querySelector(sel);
 const el = (tag, props = {}, ...kids) => {
@@ -38,10 +39,7 @@ function clickable(node, label) {
 }
 
 const THUMB_MAX = 480; // px, longest edge of generated thumbnails
-const FILE_ICONS = {
-  pdf: "📄", zip: "🗜️", doc: "📝", txt: "📄", csv: "📊", xls: "📊",
-  mp3: "🎵", wav: "🎵", mp4: "🎬", mov: "🎬", default: "📎",
-};
+
 
 // When a folder modal is open, openFolderId/Name are set; otherwise null (home).
 // `trash` is true when the modal is showing the trash view.
@@ -160,21 +158,26 @@ function confirmDialog({ title, message = "", confirmLabel = "Delete", danger = 
   });
 }
 
-// ── Theme (light default, dark opt-in, remembered) ───────────────────────────
+// ── Theme (dark default, light opt-in, remembered) ───────────────────────────
+
+const THEME_COLORS = { dark: "#16130e", light: "#e8e6e1" }; // match --bg in styles.css
 
 function applyTheme(theme) {
-  const dark = theme === "dark";
-  if (dark) document.documentElement.setAttribute("data-theme", "dark");
+  const light = theme === "light";
+  if (light) document.documentElement.setAttribute("data-theme", "light");
   else document.documentElement.removeAttribute("data-theme");
-  try { localStorage.setItem("plankit-theme", theme); } catch {}
-  $("#theme-btn").textContent = dark ? "☀️" : "🌙";
+  try { localStorage.setItem("plankit-theme", light ? "light" : "dark"); } catch {}
+  const btn = $("#theme-btn");
+  // The button shows what you'd switch *to*.
+  btn.replaceChildren(icon(light ? "moon" : "sun"));
+  btn.setAttribute("aria-label", light ? "Switch to dark theme" : "Switch to light theme");
+  btn.title = btn.getAttribute("aria-label");
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.setAttribute("content", dark ? "#0c0c0f" : "#f4f5fb");
+  if (meta) meta.setAttribute("content", light ? THEME_COLORS.light : THEME_COLORS.dark);
 }
-$("#theme-btn").addEventListener("click", () =>
-  applyTheme(document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark")
-);
-applyTheme(document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light");
+const isLight = () => document.documentElement.getAttribute("data-theme") === "light";
+$("#theme-btn").addEventListener("click", () => applyTheme(isLight() ? "dark" : "light"));
+applyTheme(isLight() ? "light" : "dark");
 
 // ── Sign-in / offline gate ───────────────────────────────────────────────────
 
@@ -337,7 +340,7 @@ async function loadHome() {
     view.append(
       el("div", {
         className: "empty",
-        textContent: "Nothing here yet. Type a folder name above and add some text or drop a file.",
+        textContent: "Nothing planked yet. Name a folder above, then add some text or drop in a file.",
       })
     );
     return;
@@ -345,25 +348,47 @@ async function loadHome() {
 
   const grid = el("div", { className: "grid-folders" });
   for (const f of data.folders) {
+    // Each folder is drawn as a drawer front: a recess along the top where its
+    // newest pictures stand up (or a few sheets of paper if it only holds
+    // notes), a brass label holder with the name, and a pull handle.
+    const recess = el("div", { className: "drawer-recess", "aria-hidden": "true" });
+    const previews = f.previews || [];
+    if (previews.length) {
+      for (const id of previews) {
+        const img = el("img", { className: "peek", src: `/api/thumbs/${id}`, alt: "", loading: "lazy", decoding: "async" });
+        img.addEventListener("error", () => img.remove(), { once: true }); // never show a broken picture
+        recess.append(img);
+      }
+    } else if (f.item_count > 0) {
+      recess.append(el("span", { className: "sheet" }), el("span", { className: "sheet" }));
+    }
+    const count = `${f.item_count} item${f.item_count === 1 ? "" : "s"}`;
     const card = el(
       "div",
       { className: "folder-card" },
-      el("div", { className: "ficon", textContent: "📁" }),
-      el("div", { className: "fname", textContent: f.name }),
-      el("div", {
-        className: "fmeta",
-        textContent: `${f.item_count} item${f.item_count === 1 ? "" : "s"}`,
-      })
+      recess,
+      el(
+        "div",
+        { className: "drawer-face" },
+        el("div", { className: "label-holder" }, el("div", { className: "fname", textContent: f.name })),
+        el("span", { className: "pull", "aria-hidden": "true" }),
+        el(
+          "div",
+          { className: "fmeta" },
+          el("span", { textContent: count }),
+          el("span", { textContent: f.last_item_at ? when(f.last_item_at, true) : "" })
+        )
+      )
     );
     const tools = el("div", { className: "folder-tools" });
 
-    const ren = el("button", { className: "icon-btn copy", title: "Rename folder", textContent: "✎" });
+    const ren = el("button", { className: "icon-btn", title: "Rename folder" }, icon("pencil", 16));
     ren.addEventListener("click", (e) => {
       e.stopPropagation();
       renameFolder(card, f);
     });
 
-    const del = el("button", { className: "icon-btn", title: "Delete folder", textContent: "🗑" });
+    const del = el("button", { className: "icon-btn icon-btn--danger", title: "Delete folder" }, icon("trash", 16));
     del.addEventListener("click", async (e) => {
       e.stopPropagation();
       const ok = await confirmDialog({
@@ -473,7 +498,7 @@ function renderResult(item) {
     "div",
     { className: "trash-info" },
     el("div", { className: "trash-name", textContent: label }),
-    el("div", { className: "trash-meta muted", textContent: `📁 ${item.folder_name} · ${snippet}` })
+    el("div", { className: "trash-meta muted", textContent: `In ${item.folder_name}: ${snippet}` })
   );
   const row = el(
     "div",
@@ -821,7 +846,7 @@ function renderItem(item) {
     card.className = "card card--text"; // full-width, collapsible text block
 
     // Header: caret + name. Clicking it collapses/expands the body.
-    const caret = el("span", { className: "caret", textContent: "▾" });
+    const caret = el("span", { className: "caret" }, icon("chevron", 16));
     const titleEl = el("div", { className: "text-title", textContent: textTitle(item) });
     const head = el("div", { className: "text-head" }, caret, titleEl);
     head.addEventListener("click", () => {
@@ -839,12 +864,12 @@ function renderItem(item) {
     card.append(head, body, meta);
 
     // Edit: name + content, with Save / Cancel.
-    const edit = el("button", { className: "icon-btn edit", title: "Edit", textContent: "✎" });
+    const edit = el("button", { className: "icon-btn", title: "Edit" }, icon("pencil", 16));
     edit.addEventListener("click", (e) => {
       e.stopPropagation();
       enterTextEdit(card, item);
     });
-    const copy = el("button", { className: "icon-btn copy", title: "Copy", textContent: "⧉" });
+    const copy = el("button", { className: "icon-btn", title: "Copy" }, icon("copy", 16));
     copy.addEventListener("click", async (e) => {
       e.stopPropagation();
       try { await navigator.clipboard.writeText(item.text_content); toast("Copied"); }
@@ -869,7 +894,7 @@ function renderItem(item) {
       if (!item.thumb_key) img.addEventListener("load", () => backfillThumbnail(item, img), { once: true });
       card.append(img);
     } else {
-      const face = el("div", { className: "file-face", textContent: iconFor(item.filename) });
+      const face = el("div", { className: "file-face" }, fileTag(item.filename));
       const mime = item.mime_type || "";
       if (mime === "application/pdf") face.addEventListener("click", () => openPdf(item));
       else if (mime.startsWith("audio/")) face.addEventListener("click", () => openAudio(item));
@@ -888,13 +913,13 @@ function renderItem(item) {
     );
   }
 
-  const share = el("button", { className: "icon-btn copy", title: "Share link", textContent: "🔗" });
+  const share = el("button", { className: "icon-btn", title: "Share link" }, icon("link", 16));
   share.addEventListener("click", (e) => {
     e.stopPropagation();
     openShareDialog(item);
   });
 
-  const del = el("button", { className: "icon-btn", title: "Delete", textContent: "🗑" });
+  const del = el("button", { className: "icon-btn icon-btn--danger", title: "Delete" }, icon("trash", 16));
   del.addEventListener("click", async (e) => {
     e.stopPropagation();
     try {
@@ -1001,7 +1026,7 @@ function shareRow(s) {
     }
   };
 
-  const revoke = el("button", { className: "icon-btn", title: "Revoke link", textContent: "🗑" });
+  const revoke = el("button", { className: "icon-btn icon-btn--danger", title: "Revoke link" }, icon("trash", 16));
   revoke.onclick = async () => {
     try {
       await api(`/api/shares/${s.token}`, { method: "DELETE" });
@@ -1372,7 +1397,7 @@ function renderTrashItem(item) {
     }
   });
 
-  const forever = el("button", { className: "icon-btn", title: "Delete forever", textContent: "🗑" });
+  const forever = el("button", { className: "icon-btn icon-btn--danger", title: "Delete forever" }, icon("trash", 16));
   forever.addEventListener("click", async () => {
     const ok = await confirmDialog({
       title: "Delete forever?",
@@ -1528,16 +1553,21 @@ function humanSize(bytes) {
   return `${n < 10 && i > 0 ? n.toFixed(1) : Math.round(n)} ${units[i]}`;
 }
 
-function iconFor(filename = "") {
-  const ext = filename.split(".").pop().toLowerCase();
-  return FILE_ICONS[ext] || FILE_ICONS.default;
+// A file with no picture is shown as a luggage-style tag with its extension
+// ("PDF", "ZIP"), which says more than a generic icon would.
+function fileTag(filename = "") {
+  const dot = filename.lastIndexOf(".");
+  const ext = dot > 0 ? filename.slice(dot + 1).slice(0, 5).toUpperCase() : "FILE";
+  return el("span", { className: "file-tag" }, el("span", { className: "file-tag-hole" }), el("span", { textContent: ext }));
 }
 
-function when(iso) {
+function when(iso, dateOnly = false) {
   // D1 stores UTC "YYYY-MM-DD HH:MM:SS"; show a friendly local date.
   const d = new Date((iso || "").replace(" ", "T") + "Z");
   if (isNaN(d)) return iso || "";
-  const opts = { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" };
+  const opts = dateOnly
+    ? { month: "short", day: "numeric" }
+    : { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" };
   // Only spell out the year when it isn't this year, to keep cards tidy.
   if (d.getFullYear() !== new Date().getFullYear()) opts.year = "numeric";
   return d.toLocaleString(undefined, opts);

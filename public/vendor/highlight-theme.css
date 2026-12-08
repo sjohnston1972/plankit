@@ -1,5 +1,5 @@
 /* highlight.js token classes mapped onto CSS variables, so the same file
-   themes both the app (var values set under :root / [data-theme=dark] in
+   themes both the app (var values set under :root / [data-theme=light] in
    styles.css) and the share page (vars set via prefers-color-scheme). */
 .hljs { color: var(--hl-fg, inherit); background: transparent; }
 .hljs-comment, .hljs-quote { color: var(--hl-comment, #6a737d); font-style: italic; }
