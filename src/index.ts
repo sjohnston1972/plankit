@@ -280,24 +280,24 @@ function sharedTextPage(title: string, body: string): string {
 <title>${escapeHtml(title)} · plank-it</title>
 <link rel="stylesheet" href="/s/_/hljs.css">
 <style>
-  :root{color-scheme:light dark;--hl-fg:#1b1c24;--hl-comment:#6a737d;--hl-keyword:#d73a49;--hl-string:#032f62;--hl-number:#005cc5;--hl-title:#6f42c1;--hl-attr:#22863a}
-  body{margin:0;background:#f4f5fb;color:#1b1c24;font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;line-height:1.5}
+  :root{color-scheme:light dark;--hl-fg:#1f1b15;--hl-comment:#7a7263;--hl-keyword:#b0402a;--hl-string:#4d6b1f;--hl-number:#855a0c;--hl-title:#2d5d7b;--hl-attr:#8a3b6e}
+  body{margin:0;background:#e8e6e1;color:#1f1b15;font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;line-height:1.55}
   main{max-width:820px;margin:0 auto;padding:40px 20px 80px}
-  .brand{display:inline-flex;align-items:center;gap:8px;font-weight:700;letter-spacing:-.02em;color:#6b5cf0}
-  .dot{width:11px;height:11px;border-radius:50%;background:#6b5cf0}
+  .brand{display:inline-flex;align-items:center;gap:9px;font-weight:800;letter-spacing:-.01em;color:#1f1b15}
+  .mark{color:#c9952f}
   h1{font-size:24px;letter-spacing:-.02em;margin:18px 0 6px;word-break:break-word}
-  .body{background:#fff;border:1px solid #e3e5ef;border-radius:14px;padding:20px 24px;box-shadow:0 14px 38px rgba(35,35,70,.08);word-break:break-word}
+  .body{background:#fbfaf7;border:1px solid #d6d0c4;border-radius:12px;padding:20px 24px;box-shadow:0 14px 34px rgba(60,48,30,.12);word-break:break-word}
   .body p{margin:.5em 0;white-space:pre-wrap}.body pre{background:rgba(127,127,127,.12);padding:14px 16px;border-radius:12px;overflow-x:auto}
   .body code{font-family:ui-monospace,"Cascadia Code",Menlo,Consolas,monospace;font-size:.9em}
-  .body pre code{font-size:.85em}.body a{color:#6b5cf0}
-  footer{margin-top:24px;color:#6a6d7d;font-size:13px}
+  .body pre code{font-size:.85em}.body a{color:#855a0c}
+  footer{margin-top:24px;color:#6b6457;font-size:13px}
   @media (prefers-color-scheme:dark){
-    body{background:#0c0c0f;color:#e9e9ee}.brand,.dot{color:#7c6cff}.dot{background:#7c6cff}footer{color:#8b8b97}
-    .body{background:#15151a;border-color:#26262f;box-shadow:none}
-    :root{--hl-fg:#e9e9ee;--hl-comment:#8b949e;--hl-keyword:#ff7b72;--hl-string:#a5d6ff;--hl-number:#79c0ff;--hl-title:#d2a8ff;--hl-attr:#7ee787}
+    body{background:#16130e;color:#efe7d6}.brand{color:#efe7d6}.mark{color:#d6a344}footer{color:#a69c89}
+    .body{background:#201c16;border-color:#3a3328;box-shadow:none}.body a{color:#e2b45c}
+    :root{--hl-fg:#efe7d6;--hl-comment:#8f8675;--hl-keyword:#f08a6c;--hl-string:#b5cf8a;--hl-number:#e2b45c;--hl-title:#9fc3d9;--hl-attr:#d9a8c8}
   }
 </style></head><body><main>
-<div class="brand"><span class="dot"></span>plank-it</div>
+<div class="brand"><svg class="mark" viewBox="0 0 28 20" width="26" height="19" aria-hidden="true"><rect x="1" y="1" width="26" height="18" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><rect x="5" y="5" width="18" height="6" rx="1" fill="currentColor"/><rect x="10" y="14" width="8" height="2.2" rx="1.1" fill="currentColor"/></svg>plank-it</div>
 <h1>${escapeHtml(title)}</h1>
 <div class="body" id="body"></div>
 <footer>Shared via plank-it</footer>
