@@ -1,6 +1,7 @@
 // scripts/make-icons.mjs — generate plank-it app icons with no dependencies.
-// A solid violet square (full-bleed, so it works as a maskable icon) with a
-// white dot in the middle, echoing the logo. Writes public/icon-192/512.png.
+// A drawer front on a full-bleed peat background (so it works as a maskable
+// icon): a brass label holder with a paper label in it, and a brass pull,
+// echoing the folder cards in the app. Writes public/icon-192/512.png.
 
 import { writeFileSync } from "node:fs";
 import { deflateSync } from "node:zlib";
@@ -23,20 +24,46 @@ function chunk(type, data) {
   return Buffer.concat([len, t, data, crc]);
 }
 
+// Shapes in 0..1 units, painted in order (later ones on top). All sit inside
+// the central safe zone that Android keeps when it crops a maskable icon.
+const PEAT = [0x16, 0x13, 0x0e];
+const BRASS = [0xd6, 0xa3, 0x44];
+const PAPER = [0xec, 0xe3, 0xcf];
+const SHAPES = [
+  { x0: 0.24, y0: 0.33, x1: 0.76, y1: 0.53, r: 0.03, col: BRASS },  // label holder
+  { x0: 0.275, y0: 0.365, x1: 0.725, y1: 0.495, r: 0.012, col: PAPER }, // label card
+  { x0: 0.38, y0: 0.62, x1: 0.62, y1: 0.67, r: 0.025, col: BRASS },  // pull
+];
+
+function inRoundRect(u, v, s) {
+  if (u < s.x0 || u > s.x1 || v < s.y0 || v > s.y1) return false;
+  const cx = Math.min(Math.max(u, s.x0 + s.r), s.x1 - s.r);
+  const cy = Math.min(Math.max(v, s.y0 + s.r), s.y1 - s.r);
+  return (u - cx) ** 2 + (v - cy) ** 2 <= s.r * s.r;
+}
+
 function png(size) {
   const W = size, H = size;
-  const bg = [0x6b, 0x5c, 0xf0]; // accent violet
-  const fg = [0xff, 0xff, 0xff];
-  const cx = W / 2, cy = H / 2, r = W * 0.2;
+  const SS = 4; // 4×4 samples per pixel, for smooth edges
 
   const raw = Buffer.alloc((W * 4 + 1) * H);
   for (let y = 0; y < H; y++) {
     raw[y * (W * 4 + 1)] = 0; // filter byte
     for (let x = 0; x < W; x++) {
-      const dx = x - cx, dy = y - cy;
-      const col = dx * dx + dy * dy <= r * r ? fg : bg;
+      const acc = [0, 0, 0];
+      for (let sy = 0; sy < SS; sy++) {
+        for (let sx = 0; sx < SS; sx++) {
+          const u = (x + (sx + 0.5) / SS) / W, v = (y + (sy + 0.5) / SS) / H;
+          let col = PEAT;
+          for (const s of SHAPES) if (inRoundRect(u, v, s)) col = s.col;
+          acc[0] += col[0]; acc[1] += col[1]; acc[2] += col[2];
+        }
+      }
       const o = y * (W * 4 + 1) + 1 + x * 4;
-      raw[o] = col[0]; raw[o + 1] = col[1]; raw[o + 2] = col[2]; raw[o + 3] = 255;
+      raw[o] = Math.round(acc[0] / (SS * SS));
+      raw[o + 1] = Math.round(acc[1] / (SS * SS));
+      raw[o + 2] = Math.round(acc[2] / (SS * SS));
+      raw[o + 3] = 255;
     }
   }
 
