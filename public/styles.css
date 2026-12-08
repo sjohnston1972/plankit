@@ -228,67 +228,6 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { outline: non
 .search::placeholder { color: var(--muted); }
 .topbar-actions { display: flex; align-items: center; gap: 2px; }
 
-/* ── Composer: one "slot" for text, a folder name and the add buttons ──── */
-.composer {
-  position: relative;
-  max-width: var(--maxw);
-  margin: 28px auto 0;
-  padding: 0 20px;
-}
-.composer > .dump,
-.composer > .composer-row { background: var(--surface); }
-.composer .dump {
-  display: block;
-  width: 100%;
-  border: 1px solid var(--border);
-  border-bottom: none;
-  border-radius: 12px 12px 0 0;
-  padding: 16px 18px 10px;
-  min-height: 64px;
-  resize: vertical;
-  outline: none;
-}
-.composer-row {
-  display: flex;
-  gap: 10px;
-  align-items: center;
-  flex-wrap: wrap;
-  padding: 10px 10px 10px 12px;
-  border: 1px solid var(--border);
-  border-top: 1px dashed var(--border);
-  border-radius: 0 0 12px 12px;
-}
-.composer:focus-within .dump,
-.composer:focus-within .composer-row { border-color: var(--border-strong); }
-.composer:focus-within .composer-row { border-top-color: var(--border); }
-.folder-field {
-  flex: 1;
-  min-width: 180px;
-  max-width: 340px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 0 12px;
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  color: var(--muted);
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
-}
-.folder-field:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); color: var(--accent-text); }
-.folder-input {
-  flex: 1;
-  min-width: 0;
-  background: transparent;
-  border: none;
-  padding: 9px 0;
-  outline: none;
-  font-weight: 600;
-  font-stretch: 85%;
-  font-size: 15.5px;
-}
-.folder-input::placeholder { color: var(--muted); font-weight: 450; }
-.composer-actions { display: flex; gap: 8px; margin-left: auto; }
 .dump {
   width: 100%;
   background: var(--surface);
@@ -302,7 +241,6 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { outline: non
 }
 .dump::placeholder { color: var(--muted); }
 .dump:focus { border-color: var(--accent); }
-.composer .dump:focus { border-color: var(--border-strong); }
 
 /* ── Views ─────────────────────────────────────────────────────────────── */
 .view {
@@ -1183,10 +1121,6 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { outline: non
   .topbar-actions .btn--quiet span {
     position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;
   }
-  .composer { margin-top: 18px; padding: 0 14px; }
-  .folder-field { max-width: none; flex-basis: 100%; }
-  .composer-actions { width: 100%; margin-left: 0; }
-  .composer-actions .btn { flex: 1; }
   .view { padding: 0 14px; }
   .section-title { margin-top: 30px; }
   .section-title h2 { font-size: 21px; }

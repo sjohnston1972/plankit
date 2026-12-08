@@ -1,8 +1,8 @@
 // plankit frontend — vanilla JS single-page app.
 //
 // State is trivial: we're either on the home view (list of folders) or inside
-// one folder (its items). The composer at the top adds text or files to a
-// folder. Everything talks to the /api/* endpoints. Sign-in is Cloudflare
+// one folder (its items). Inside a folder, its own box adds text or files;
+// on the home screen, New folder makes one. Everything talks to the /api/* endpoints. Sign-in is Cloudflare
 // Access (Google), which the browser carries automatically; we just watch for
 // signs that the session has ended.
 
@@ -330,7 +330,6 @@ async function loadHome() {
   }
   if (seq !== viewSeq) return; // something newer is drawing the view
   view.innerHTML = "";
-  refreshFolderDatalist(data.folders);
 
   const grid = el("div", { className: "grid-folders" });
   const newBtn = el("button", { className: "btn btn--ghost new-folder-btn" }, icon("plus", 17), el("span", { textContent: "New folder" }));
@@ -343,7 +342,7 @@ async function loadHome() {
     view.append(
       el("div", {
         className: "empty",
-        textContent: "No folders yet. Use New folder to make one, or type a folder name above as you add something.",
+        textContent: "No folders yet. Use New folder to make one, or drop files anywhere and pick a name.",
       }),
       grid
     );
@@ -416,12 +415,6 @@ async function loadHome() {
     grid.append(card);
   }
   view.append(grid);
-}
-
-function refreshFolderDatalist(folders) {
-  const list = $("#folder-list");
-  list.innerHTML = "";
-  for (const f of folders) list.append(el("option", { value: f.name }));
 }
 
 // Inline-rename a folder by swapping its name label for an input.
@@ -1164,33 +1157,22 @@ function downloadFile(id) {
   a.remove();
 }
 
-// ── Composer: add text + upload files ────────────────────────────────────────
+// ── Adding text and files to the open folder ─────────────────────────────────
 
+// The folder new things go into: the open one. On the home screen or in the
+// Trash there isn't one, so uploads ask which folder instead.
 function currentFolderName() {
-  if (state.openFolderId) return state.openFolderName.trim();
-  // In the Trash view there's no folder to add to. (Falling back to the top
-  // composer's box here used to send drops into whatever folder was named
-  // there, unseen.) Uploads will ask instead.
-  if (state.trash) return "";
-  return $("#composer-folder").value.trim();
+  return state.openFolderId ? state.openFolderName.trim() : "";
 }
 
-// The active text box is the modal's when a folder is open, else the top one.
-function activeTextarea() {
-  return state.openFolderId ? $("#modal-text") : $("#composer-text");
-}
-
-$("#add-text-btn").addEventListener("click", addText);
 $("#modal-add-text").addEventListener("click", addText);
-for (const id of ["composer-text", "modal-text"]) {
-  $("#" + id).addEventListener("keydown", (e) => {
-    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") addText();
-  });
-}
+$("#modal-text").addEventListener("keydown", (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key === "Enter") addText();
+});
 
 async function addText() {
   const folder = currentFolderName();
-  const ta = activeTextarea();
+  const ta = $("#modal-text");
   const text = ta.value;
   if (!folder) return toast("Name a folder first", true);
   if (!text.trim()) return toast("Nothing to add", true);
@@ -1213,7 +1195,6 @@ function triggerUpload() {
   if (!currentFolderName()) return toast("Name a folder first", true);
   $("#file-input").click();
 }
-$("#upload-btn").addEventListener("click", triggerUpload);
 $("#modal-upload").addEventListener("click", triggerUpload);
 $("#file-input").addEventListener("change", (e) => {
   uploadFiles([...e.target.files]);

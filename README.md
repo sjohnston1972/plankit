@@ -19,7 +19,7 @@ hosted entirely on Cloudflare.
 
 - **Folders** — press **New folder** next to the Folders heading: a blank drawer appears,
   you type its name on the label, press Enter, and the new folder opens ready to fill.
-  (Typing a new folder name in the box at the top as you add something also makes one.)
+  (Dropping files on the home screen also lets you type a new folder name for them.)
   Rename or delete them anytime.
 - **Text notes** — paste or type anything. Each note can be **named**, **edited**, and
   **collapsed**, and renders as **Markdown** (headings, lists, links, quotes) with
