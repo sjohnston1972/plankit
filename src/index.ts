@@ -342,16 +342,44 @@ app.get("/api/me", (c) => {
 
 // ── folders ──────────────────────────────────────────────────────────────────
 
+// Each folder also carries `previews`: the ids of its three newest pictures
+// that have a thumbnail, so the home screen can show what's inside. One extra
+// query for all folders together (a "window function" numbers each folder's
+// pictures newest-first and keeps numbers 1–3), sent in the same round trip.
+const PREVIEWS_PER_FOLDER = 3;
+
 app.get("/api/folders", async (c) => {
-  const { results } = await c.env.DB.prepare(
-    `SELECT f.id, f.name, f.created_at,
-            COUNT(i.id) AS item_count,
-            MAX(i.created_at) AS last_item_at
-     FROM folders f
-     LEFT JOIN items i ON i.folder_id = f.id AND i.deleted_at IS NULL
-     GROUP BY f.id
-     ORDER BY COALESCE(MAX(i.created_at), f.created_at) DESC`
-  ).all();
+  const [folders, previews] = await c.env.DB.batch([
+    c.env.DB.prepare(
+      `SELECT f.id, f.name, f.created_at,
+              COUNT(i.id) AS item_count,
+              MAX(i.created_at) AS last_item_at
+       FROM folders f
+       LEFT JOIN items i ON i.folder_id = f.id AND i.deleted_at IS NULL
+       GROUP BY f.id
+       ORDER BY COALESCE(MAX(i.created_at), f.created_at) DESC`
+    ),
+    c.env.DB.prepare(
+      `SELECT folder_id, id FROM (
+         SELECT folder_id, id,
+                ROW_NUMBER() OVER (PARTITION BY folder_id ORDER BY created_at DESC, id DESC) AS n
+         FROM items
+         WHERE deleted_at IS NULL AND thumb_key IS NOT NULL
+       )
+       WHERE n <= ?
+       ORDER BY folder_id, n`
+    ).bind(PREVIEWS_PER_FOLDER),
+  ]);
+  const byFolder = new Map<number, number[]>();
+  for (const r of previews.results as { folder_id: number; id: number }[]) {
+    const list = byFolder.get(r.folder_id) ?? [];
+    list.push(r.id);
+    byFolder.set(r.folder_id, list);
+  }
+  const results = (folders.results as { id: number }[]).map((f) => ({
+    ...f,
+    previews: byFolder.get(f.id) ?? [],
+  }));
   return c.json({ folders: results });
 });
 
