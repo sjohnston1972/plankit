@@ -38,7 +38,7 @@ hosted entirely on Cloudflare.
   for risky types like HTML/SVG) so a stored file can never run scripts on the app.
 - **Trash + undo** — deleting moves to Trash with an Undo toast; restore, delete forever,
   or empty trash. Nothing is lost to a mis-click.
-- **Light / dark theme** — light by default, one-tap dark toggle, remembered per device.
+- **Dark / light theme** — dark by default, one-tap light toggle, remembered per device.
 - **Installable PWA** — add it to your phone's home screen; then **Share → plank-it**
   from any app drops things straight into an *Inbox* folder. Works offline (app shell).
 
@@ -75,6 +75,48 @@ everything else to the `ASSETS` binding, which serves `/public` (falling back to
 
 > A path-scoped `run_worker_first` rule was tried first but didn't reliably route to the
 > Worker in this Wrangler version, so the deterministic `true` form is used instead.
+
+---
+
+## How it looks, and why
+
+The design starts from the name. In Scots, to *plank* something is to stow it away
+somewhere safe, so the app is built around a **chest of drawers**:
+
+- **Each folder is a drawer front.** It has a brass holder with a paper label (the
+  folder name), a brass pull, and a dark gap along the top where the folder's three
+  newest pictures stand up like prints in a box. A folder of notes or files shows a
+  couple of sheets of paper instead. When you hover over a drawer (or tab to it with the
+  keyboard), the contents lift a little, as if you'd eased it open. That's the only
+  decorative movement in the app. Everything else moves only in response to you.
+- **One accent colour: brass** (`#d6a344`), on a dark "peat and bog-oak" background with
+  paper-coloured text. Brass is kept for things you can act on or that mark a folder
+  (label holders, pulls, the main button), so it always means something.
+- **One typeface, Archivo,** used at different *widths*. It's a "variable" font: a single
+  file that can be stretched wide or squeezed narrow. Wide and heavy for the plank-it
+  name, narrow for labels (like a label maker), normal for reading.
+- **Drawn icons instead of emoji.** Emoji look different on every device. The icons in
+  `public/icons.js` are simple line drawings that match the text colour. Files with no
+  picture show a little luggage tag with their type (`PDF`, `ZIP`), which tells you more
+  than a generic icon.
+- **Dark by default,** with light as a toggle. Both themes use the same set of named
+  colours (CSS variables at the top of `styles.css`), so changing a colour is a one-line
+  edit.
+
+> **Why host the font ourselves?** Loading it from Google Fonts would mean every visit
+> pings a third party, and it wouldn't work offline. The font file (about 90 KB,
+> Latin characters only) lives in `public/fonts/`, gets cached by the service worker, and
+> is covered by the SIL Open Font License (see `public/fonts/LICENSE.md`).
+
+> **Why do the previews come with the folder list?** The home screen needs to know which
+> pictures to show for *every* folder. Asking separately for each folder would mean one
+> request per folder. Instead, `GET /api/folders` runs one extra query that ranks every
+> folder's pictures newest-first and keeps the top three, so it all arrives in one trip.
+> Only pictures that already have a small thumbnail are used, so the home screen never
+> downloads full-size photos.
+
+> The app icons (`icon-192.png`, `icon-512.png`) are drawn by `scripts/make-icons.mjs`.
+> Run `node scripts/make-icons.mjs` after changing its colours or shapes.
 
 ---
 
@@ -135,7 +177,7 @@ All routes are under `/api` and require a valid Cloudflare Access token, except 
 | Method | Path | Purpose |
 |--------|------|---------|
 | `GET`  | `/api/me` | `{ authenticated: true }`. Reaching it at all means you're signed in |
-| `GET`  | `/api/folders` | list folders with (non-trashed) item counts |
+| `GET`  | `/api/folders` | list folders with (non-trashed) item counts, plus `previews`: ids of each folder's 3 newest pictures |
 | `POST` | `/api/folders` | `{ name }` → create a folder |
 | `POST` | `/api/folders/:id` | `{ name }` → rename (duplicate names rejected) |
 | `DELETE` | `/api/folders/:id` | delete a folder + all its items (and R2 blobs) |
@@ -321,6 +363,8 @@ plankit/
 │   ├── index.html
 │   ├── styles.css
 │   ├── app.js
+│   ├── icons.js            # the app's line icons, drawn as SVG
+│   ├── fonts/              # Archivo (self-hosted) + its licence
 │   ├── md.js               # dependency-free Markdown parser/renderer (shared by app + share pages)
 │   ├── vendor/             # highlight.min.js + highlight-theme.css (vendored, not npm)
 │   ├── manifest.webmanifest, sw.js, icon-192.png, icon-512.png   # PWA
